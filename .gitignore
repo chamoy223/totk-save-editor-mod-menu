@@ -1,0 +1,27 @@
+# This project's files are copied into the game folder, which also holds the game, your saves and everything the
+# scripts generate. So: ignore everything, then allow only this project's own files back in.
+/*
+!/.gitignore
+!/README.md
+!/LICENSE
+!/THIRD_PARTY_NOTICES.md
+!/Play with mod menu.bat
+!/setup.bat
+
+/tools/*
+!/tools/
+!/tools/*.ps1
+!/tools/*.cs
+!/tools/ModMenu/
+!/tools/SaveEditorApp/
+
+# Generated from your game files: never commit (game-derived data). Older builds made the .inc / data.json files;
+# setup now writes "Mod Menu\data\", which the /* rule above already keeps out.
+/tools/ModMenu/*.inc
+/tools/SaveEditorApp/data.json
+
+# Build output
+/tools/SaveEditorApp/bin/
+/tools/SaveEditorApp/obj/
+*.dll
+*.exe
