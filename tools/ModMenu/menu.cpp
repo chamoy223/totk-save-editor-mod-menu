@@ -1431,6 +1431,8 @@ static uint64_t FakeNode(void* cpu, uintptr_t proc) {
 }
 
 static uintptr_t g_ragdollPrimedProc;  // priming is per actor: loading a save makes a new Link
+static uint64_t FindRagdollComponent(void* cpu, uintptr_t proc);
+static int PlaceRagdollBodies(void* cpu, uintptr_t proc);
 
 static void RagdollPrimeJob(void* cpu) {
     uintptr_t proc = GameData::LinkProc();
@@ -1446,8 +1448,12 @@ static void RagdollPrimeJob(void* cpu) {
     node = FakeNode(cpu, proc);
     *(uint8_t*)(node + 0xfc) = 1;
     GameCall::Call(cpu, kRagdollStop, 1, a);
+    // Start + stop alone didn't help (2026-11-10 log: the first real start still put him 325 m away, at the world
+    // origin): the ragdoll's bodies sit around (0, 0, 0) until a ragdoll has run for a while. So they're also moved to
+    // Link here, keeping their pose (each body's translation shifted by Link - root).
+    int placed = PlaceRagdollBodies(cpu, proc);
     g_ragdollPrimed = true;
-    Log("ragdoll: primed (start + stop)");
+    Log("ragdoll: primed (start + stop, %d bodies moved to Link)", placed);
 }
 
 // ---------- Ragdoll launch ----------
@@ -1506,6 +1512,52 @@ static uint64_t FindRagdollComponent(void* cpu, uintptr_t proc) {
         return GameCall::Call(cpu, ReadGuest64(vt), 2, args);
     }
     return 0;
+}
+
+// Collects the ragdoll's bodies (skeleton bodies, then the root at ragdoll + 0x38); returns how many.
+static int RagdollBodies(void* cpu, uint64_t rag, uint64_t* out, int max) {
+    uint64_t skel = ReadGuest64(rag + 0x30);
+    int n = skel ? (int)ReadGuest32(skel + 0x58) : 0;
+    if (n < 0 || n > 128) n = 0;
+    int k = 0;
+    for (int i = 0; i + 1 < n && k < max - 1; i++) {
+        uint64_t args[2] = {skel, (uint64_t)i};
+        if (uint64_t b = GameCall::Call(cpu, kSkeletonBody, 2, args)) out[k++] = b;
+    }
+    if (uint64_t root = ReadGuest64(rag + 0x38)) out[k++] = root;
+    return k;
+}
+
+// Moves the ragdoll's bodies to Link if they're far from him (> 20 m), keeping their layout: every body's +0x98
+// matrix translation is shifted by (Link - root body) and set with set-transform. Returns how many were moved.
+static int PlaceRagdollBodies(void* cpu, uintptr_t proc) {
+    float link[3];
+    uint64_t rag = FindRagdollComponent(cpu, proc);
+    if (!rag || !GameData::LinkPos(link)) { Log("ragdoll: couldn't place the bodies (no ragdoll or position)"); return 0; }
+    uint64_t bodies[129];
+    int n = RagdollBodies(cpu, rag, bodies, 129);
+    float root[12];
+    SIZE_T got = 0;
+    if (!n || !ReadProcessMemory(GetCurrentProcess(), (void*)(bodies[n - 1] + 0x98), root, sizeof root, &got)) {
+        Log("ragdoll: couldn't place the bodies (%d found)", n);
+        return 0;
+    }
+    float d[3] = {link[0] - root[3], link[1] - root[7], link[2] - root[11]};
+    float dist = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+    Log("ragdoll: %d bodies, root at (%.1f, %.1f, %.1f), %.1f m from Link", n, root[3], root[7], root[11], dist);
+    if (dist < 20.0f) return 0;
+    uint64_t mtx = GameCall::Scratch(cpu) + 0x200;
+    int moved = 0;
+    for (int i = 0; i < n; i++) {
+        float m[12];
+        if (!ReadProcessMemory(GetCurrentProcess(), (void*)(bodies[i] + 0x98), m, sizeof m, &got)) continue;
+        m[3] += d[0]; m[7] += d[1]; m[11] += d[2];
+        memcpy((void*)mtx, m, sizeof m);
+        uint64_t args[2] = {bodies[i], mtx};
+        GameCall::Call(cpu, 0x700025a450, 2, args);  // set-transform
+        moved++;
+    }
+    return moved;
 }
 
 // Sets every ragdoll body's linear velocity; returns how many.

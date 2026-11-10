@@ -60,7 +60,16 @@ $hits = foreach ($f in Get-ChildItem $stage -Recurse -File) {
 if ($hits) { $hits; throw 'Game data found in the release files (listed above); not zipping.' }
 foreach ($d in 'Mod Menu\data', 'extracted') { if (Test-Path "$stage\$d") { throw "$d must not be in the release" } }
 
-Compress-Archive -Path "$stage\*" -DestinationPath $zip
+# Zipped by hand: Windows PowerShell's Compress-Archive writes "tools\x" entry names (backslashes), which the zip
+# format doesn't allow and some unzip tools turn into odd file names.
+Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
+$za = [IO.Compression.ZipFile]::Open($zip, 'Create')
+try {
+    foreach ($f in Get-ChildItem $stage -Recurse -File) {
+        $name = $f.FullName.Substring($stage.Length + 1).Replace('\', '/')
+        [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($za, $f.FullName, $name, 'Optimal')
+    }
+} finally { $za.Dispose() }
 Remove-Item $editorOut -Recurse -Force
 $n = (Get-ChildItem $stage -Recurse -File).Count
 "release: $zip ({0:N1} MB, $n files; no game data found)" -f ((Get-Item $zip).Length / 1MB)

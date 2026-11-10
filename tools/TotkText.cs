@@ -28,7 +28,9 @@ public static class TotkText {
         foreach (string t in tries)
             if (!string.IsNullOrEmpty(t) && System.IO.File.Exists(t) && LoadLibraryW(t) != IntPtr.Zero) return;
         if (LoadLibraryW("libzstd.dll") != IntPtr.Zero) return;
-        throw new Exception("libzstd.dll not found: install Git for Windows, or set TOTK_ZSTD_DLL to a 64-bit libzstd.dll");
+        throw new Exception("libzstd.dll not found. The release download (TotK-Mod-Menu-<version>.zip under Assets on the " +
+                            "Releases page, not \"Source code\") has it in tools\\. Building from source: install Git for " +
+                            "Windows, or set TOTK_ZSTD_DLL to a 64-bit libzstd.dll");
     }
 
     public static byte[] Zstd(byte[] src) {

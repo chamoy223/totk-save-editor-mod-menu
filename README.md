@@ -46,7 +46,8 @@ while the game is running, and closes the open save when the game starts.
 (Windows offers to download it the first time you open the editor if it's missing). Nothing else.
 
 1. **Back up your saves**: copy the `profile\save` folder from your game folder somewhere safe.
-2. **Download** `TotK-Mod-Menu-<version>.zip` from the [Releases](../../releases) page.
+2. **Download** `TotK-Mod-Menu-<version>.zip` from the [Releases](../../releases) page, under **Assets** (not
+   "Source code", which has no programs in it).
 3. **Unzip it into your game folder**, the one with `totk.exe`, `romfs` and `profile` in it. You should end up with
    `setup.bat`, `Play with mod menu.bat`, `Mod Menu\`, `TotK Save Editor\` and `tools\` next to `totk.exe`.
 4. **Double-click `setup.bat`** once. It reads the item, monster and map data from your copy of the game (about two

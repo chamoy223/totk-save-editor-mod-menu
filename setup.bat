@@ -10,6 +10,13 @@ if not exist "totk.exe" (
     pause
     exit /b 1
 )
+if not exist "Mod Menu\totk_mod_menu.dll" (
+    echo "Mod Menu\totk_mod_menu.dll" is missing. This is probably GitHub's "Source code" download, which has no
+    echo programs in it. On the Releases page, download TotK-Mod-Menu-^<version^>.zip from the Assets list instead,
+    echo unzip it into this folder and run setup.bat again.
+    pause
+    exit /b 1
+)
 echo Reading the game data. This takes a few minutes...
 echo.
 powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0tools\prepare_data.ps1" %*
