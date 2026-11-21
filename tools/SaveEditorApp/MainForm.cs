@@ -73,7 +73,7 @@ sealed class MainForm : Form
         var slotLabel = Theme.Label("Save slot", Theme.Muted, Theme.Small);
         slotLabel.Margin = new Padding(0, 8, 8, 0);
         right.Controls.AddRange(new Control[] { slotLabel, slotBox, Theme.Button("Change folder…", PickFolder), saveBtn,
-            Theme.Button("▶  Play with mod menu", PlayWithMenu) });
+            Theme.Button("Check for updates", CheckUpdates), Theme.Button("▶  Play with mod menu", PlayWithMenu) });
         header.Controls.Add(titles, 0, 0);
         header.Controls.Add(right, 2, 0);
 
@@ -255,6 +255,12 @@ sealed class MainForm : Form
             BuildPages();
         }
         catch (Exception ex) { Error("Couldn't open the save: " + ex.Message); }
+    }
+
+    void CheckUpdates()
+    {
+        using var f = new UpdateCheckForm();
+        f.ShowDialog(this);
     }
 
     void PlayWithMenu()

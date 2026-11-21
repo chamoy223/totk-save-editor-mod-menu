@@ -42,7 +42,7 @@ while the game is running, and closes the open save when the game starts.
 ## Install
 
 **You need:** Windows 10 or 11 (64-bit) and the TotK PC recompile with game version 1.4.3 (tested with port 0.3.1,
-0.3.10 and 0.3.13). The save editor also needs the [.NET 8 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/8.0)
+0.3.10, 0.3.13 and 0.4.0). The save editor also needs the [.NET 8 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/8.0)
 (Windows offers to download it the first time you open the editor if it's missing). Nothing else.
 
 1. **Back up your saves**: copy the `profile\save` folder from your game folder somewhere safe.
@@ -82,7 +82,9 @@ While the menu is open, the game gets no input.
 - The game continues from your **newest** save. Edits to an older slot only show if you load that slot.
 - Stables and villages are no-fighting zones: spawned monsters there won't attack.
 - Spawning bosses outside their arenas can misbehave; save first.
-- **After a port update**, run `Mod Menu\check_update.exe`. If anything looks wrong the menu switches its game-code
+- **Port updates:** the save editor's **Check for updates** button shows whether a newer PC port is out and checks
+  that the mod menu fits your `totk.exe` (the same as running `Mod Menu\check_update.exe`, which you can also run
+  yourself after updating). If anything looks wrong the menu switches its game-code
   features off by itself and says so at the top; everything else keeps working.
 - Logs: `Mod Menu\totk_mod_menu.log` (the menu), `logs\totk.log` (the game).
 - Menu settings, remembered cheats and saved teleport spots live in `Mod Menu\settings.ini`, `cheats.ini` and `spots.txt`.

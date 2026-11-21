@@ -1432,7 +1432,6 @@ static uint64_t FakeNode(void* cpu, uintptr_t proc) {
 
 static uintptr_t g_ragdollPrimedProc;  // priming is per actor: loading a save makes a new Link
 static uint64_t FindRagdollComponent(void* cpu, uintptr_t proc);
-static int PlaceRagdollBodies(void* cpu, uintptr_t proc);
 
 static void RagdollPrimeJob(void* cpu) {
     uintptr_t proc = GameData::LinkProc();
@@ -1449,11 +1448,9 @@ static void RagdollPrimeJob(void* cpu) {
     *(uint8_t*)(node + 0xfc) = 1;
     GameCall::Call(cpu, kRagdollStop, 1, a);
     // Start + stop alone didn't help (2026-11-10 log: the first real start still put him 325 m away, at the world
-    // origin): the ragdoll's bodies sit around (0, 0, 0) until a ragdoll has run for a while. So they're also moved to
-    // Link here, keeping their pose (each body's translation shifted by Link - root).
-    int placed = PlaceRagdollBodies(cpu, proc);
+    // origin); the real fix is PlaceRagdollOnLink in the start job.
     g_ragdollPrimed = true;
-    Log("ragdoll: primed (start + stop, %d bodies moved to Link)", placed);
+    Log("ragdoll: primed (start + stop)");
 }
 
 // ---------- Ragdoll launch ----------
@@ -1528,36 +1525,69 @@ static int RagdollBodies(void* cpu, uint64_t rag, uint64_t* out, int max) {
     return k;
 }
 
-// Moves the ragdoll's bodies to Link if they're far from him (> 20 m), keeping their layout: every body's +0x98
-// matrix translation is shifted by (Link - root body) and set with set-transform. Returns how many were moved.
-static int PlaceRagdollBodies(void* cpu, uintptr_t proc) {
-    float link[3];
+// The teleport / bounce at the start of a ragdoll (2026-11-12, user: "i want the teleport to never happen in the first
+// place"): FUN_7101f4eb28 (mode 2 = "dead"; the mode names at 0x71036cede0: none, rolling, dead, climbing, parasailing,
+// pushedwind, deadlanding) only switches the ragdoll to simulated (FUN_71029c22c8 blend 1.0, FUN_71029c1fd0 clears
+// bit 0 on every ragdoll body) and hands the bodies Link's velocity (FUN_7101f4ef54). Nothing moves them to Link, so
+// the simulation carries on from wherever they last were: the world origin after loading, or where the last ragdoll
+// ended. So right after the start, in the same job, every ragdoll body is warped onto Link with set-transform (the
+// physics' own warp for dynamic bodies), keeping the pose they have: the root body over his position, the lowest body
+// just above his feet. Their +0x98 matrices can't be trusted to show where the simulation has them (before the first
+// start they read near Link while the bodies were at the origin), so the warp is done every time, even when it's tiny.
+static int PlaceRagdollOnLink(void* cpu, uintptr_t proc, const float at[3]) {
     uint64_t rag = FindRagdollComponent(cpu, proc);
-    if (!rag || !GameData::LinkPos(link)) { Log("ragdoll: couldn't place the bodies (no ragdoll or position)"); return 0; }
-    uint64_t bodies[129];
-    int n = RagdollBodies(cpu, rag, bodies, 129);
-    float root[12];
-    SIZE_T got = 0;
-    if (!n || !ReadProcessMemory(GetCurrentProcess(), (void*)(bodies[n - 1] + 0x98), root, sizeof root, &got)) {
-        Log("ragdoll: couldn't place the bodies (%d found)", n);
-        return 0;
+    static uint64_t bodies[129];
+    static float m[129][12];  // main thread only
+    int n = rag ? RagdollBodies(cpu, rag, bodies, 129) : 0, k = 0;
+    float lowest = 1e30f;
+    for (int i = 0; i < n; i++) {
+        SIZE_T got = 0;
+        if (!ReadProcessMemory(GetCurrentProcess(), (void*)(bodies[i] + 0x98), m[k], sizeof m[k], &got)) continue;
+        if (!(fabsf(m[k][3]) < 1e5f && fabsf(m[k][7]) < 1e5f && fabsf(m[k][11]) < 1e5f)) continue;  // NaN / junk
+        if (m[k][7] < lowest) lowest = m[k][7];
+        bodies[k++] = bodies[i];
     }
-    float d[3] = {link[0] - root[3], link[1] - root[7], link[2] - root[11]};
-    float dist = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
-    Log("ragdoll: %d bodies, root at (%.1f, %.1f, %.1f), %.1f m from Link", n, root[3], root[7], root[11], dist);
-    if (dist < 20.0f) return 0;
+    if (!k) { Log("ragdoll: couldn't place the bodies on Link (%d found)", n); return 0; }
+    const float* root = m[k - 1];  // RagdollBodies puts the root body last
+    float d[3] = {at[0] - root[3], at[1] + 0.1f - lowest, at[2] - root[11]};
+    uint64_t mtx = GameCall::Scratch(cpu) + 0x200;  // clear of the stand-in node
+    for (int i = 0; i < k; i++) {
+        m[i][3] += d[0]; m[i][7] += d[1]; m[i][11] += d[2];
+        memcpy((void*)mtx, m[i], sizeof m[i]);
+        uint64_t args[2] = {bodies[i], mtx};
+        GameCall::Call(cpu, 0x700025a450, 2, args);  // set-transform
+    }
+    Log("ragdoll: %d bodies placed on Link (they were %.1f m away)", k, sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]));
+    return k;
+}
+
+// Moves the whole ragdoll (its bodies and Link's own) by g_rdShift with set-transform, keeping the pose: the fix for
+// a ragdoll that started at the world origin (the bodies' +0x98 matrices read near Link before the start, so placing
+// them beforehand didn't help; once it runs they hold the real, wrong positions).
+static bool g_rdShiftDone;
+static float g_rdShift[3];
+static void RagdollShiftJob(void* cpu) {
+    uintptr_t proc = GameData::LinkProc();
+    uint64_t rag = proc ? FindRagdollComponent(cpu, proc) : 0;
+    uint64_t bodies[136];
+    int n = rag ? RagdollBodies(cpu, rag, bodies, 128) : 0;
+    n += GameData::LinkBodies(bodies + n, 8);
     uint64_t mtx = GameCall::Scratch(cpu) + 0x200;
-    int moved = 0;
+    float wrong[3] = {g_ragdollPos0[0] - g_rdShift[0], g_ragdollPos0[1] - g_rdShift[1], g_ragdollPos0[2] - g_rdShift[2]};
+    int moved = 0, skipped = 0;
     for (int i = 0; i < n; i++) {
         float m[12];
+        SIZE_T got = 0;
         if (!ReadProcessMemory(GetCurrentProcess(), (void*)(bodies[i] + 0x98), m, sizeof m, &got)) continue;
-        m[3] += d[0]; m[7] += d[1]; m[11] += d[2];
+        float dx = m[3] - wrong[0], dy = m[7] - wrong[1], dz = m[11] - wrong[2];
+        if (dx * dx + dy * dy + dz * dz > 100.0f * 100.0f) { skipped++; continue; }  // not where he ended up: leave it
+        m[3] += g_rdShift[0]; m[7] += g_rdShift[1]; m[11] += g_rdShift[2];
         memcpy((void*)mtx, m, sizeof m);
         uint64_t args[2] = {bodies[i], mtx};
         GameCall::Call(cpu, 0x700025a450, 2, args);  // set-transform
         moved++;
     }
-    return moved;
+    Log("ragdoll: moved %d bodies back by (%.1f, %.1f, %.1f), %d left alone", moved, g_rdShift[0], g_rdShift[1], g_rdShift[2], skipped);
 }
 
 // Sets every ragdoll body's linear velocity; returns how many.
@@ -1906,13 +1936,35 @@ static void RagdollPushJob(void* cpu) {
     g_rdPushQueued = false;
 }
 
+// Repeated bouncing while he lay on the ground (2026-11-12, user): his standing body (the character controller's main
+// body) stayed solid and kept its gravity, so it shoved the limp bodies. The game's own abyss ragdoll (node update
+// FUN_71022dd110 when it goes limp, leave FUN_71022dd5a0) turns both off and back on: controller gravity
+// FUN_7101cffe30 / FUN_7101cfff50(actor) (also its collision shape, vfunc +0x60(0/1), and the ground flags), and
+// FUN_71003cd100(main body = **(ctl + 0x18), 1 / 0), which sets / clears bit 0 of the body's pending flags.
+static const uint64_t kBodyFlag0 = 0x70003cd100;
+static void RagdollStandingBody(void* cpu, uintptr_t proc, bool on) {
+    uint64_t a[1] = {proc};
+    GameCall::Call(cpu, on ? kCtlGravityOn : kCtlGravityOff, 1, a);
+    uint64_t body[1];
+    if (GameData::LinkBodies(body, 1) == 1) {
+        uint64_t b[2] = {body[0], on ? 0ull : 1ull};
+        GameCall::Call(cpu, kBodyFlag0, 2, b);
+    }
+}
+
 static void RagdollStartJob(void* cpu) {
     uintptr_t proc = GameData::LinkProc();
     if (!proc || !GameData::LinkPlayerComponent()) { strcpy(g_ragdollStatus, "Couldn't find Link's actor"); g_ragdollUntil = 0; return; }
+    float at[3];
+    if (GameData::LinkPos(at)) memcpy(g_ragdollPos0, at, sizeof at);  // where he is right now, before going limp
     uint64_t node = FakeNode(cpu, proc);
     uint64_t a[1] = {node};
     GameCall::Call(cpu, kRagdollStart, 1, a);
     bool on = *(uint8_t*)(node + 0xfc) != 0;
+    if (on) {
+        PlaceRagdollOnLink(cpu, proc, g_ragdollPos0);
+        RagdollStandingBody(cpu, proc, false);
+    }
     g_ragdollActive = on;
     g_ragdollOnAt = NowSeconds();
     g_rdStuckChecked = false;
@@ -1924,6 +1976,7 @@ static void RagdollStartJob(void* cpu) {
         g_rdRestSince = 0;
     }
     g_ragdollLogStep = 1;
+    g_rdShiftDone = false;
     snprintf(g_ragdollStatus, sizeof g_ragdollStatus, on ? "Ragdoll!" : "The ragdoll didn't start");
     Log("ragdoll: start called, active byte %d", on ? 1 : 0);
     if (!on) g_ragdollUntil = 0;
@@ -1936,6 +1989,7 @@ static void RagdollStopJob(void* cpu) {
         *(uint8_t*)(node + 0xfc) = 1;
         uint64_t a[1] = {node};
         GameCall::Call(cpu, kRagdollStop, 1, a);
+        RagdollStandingBody(cpu, proc, true);
     }
     strcpy(g_ragdollStatus, "Back on his feet");
     Log("ragdoll: stop called");
@@ -2046,13 +2100,27 @@ static void TickRagdoll() {
         GameCall::RunOnMainThread(RagdollStartJob);
     }
     // Log how far Link is from where he started, a few frames and half a second into the ragdoll (teleport check).
+    // If he jumped more than 50 m (the first ragdoll after loading takes over from bodies left at the world origin;
+    // 2026-11-12 log: 1999 m, to (0, -0.3, 0), even after priming), the whole ragdoll is moved back by that much.
     if (g_ragdollLogStep >= 1 && g_ragdollLogStep <= 31) {
-        if (g_ragdollLogStep == 4 || g_ragdollLogStep == 31) {
-            float p[3];
-            if (GameData::LinkPos(p))
-                Log("ragdoll: frame %d, %.2f m from the start (%.1f, %.1f, %.1f)", g_ragdollLogStep,
-                    sqrtf((p[0] - g_ragdollPos0[0]) * (p[0] - g_ragdollPos0[0]) + (p[1] - g_ragdollPos0[1]) * (p[1] - g_ragdollPos0[1]) +
-                          (p[2] - g_ragdollPos0[2]) * (p[2] - g_ragdollPos0[2])), p[0], p[1], p[2]);
+        float p[3];
+        if (GameData::LinkPos(p)) {
+            float d[3] = {g_ragdollPos0[0] - p[0], g_ragdollPos0[1] - p[1], g_ragdollPos0[2] - p[2]};
+            float dist = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+            if (g_ragdollLogStep == 4 || g_ragdollLogStep == 31)
+                Log("ragdoll: frame %d, %.2f m from the start (%.1f, %.1f, %.1f)", g_ragdollLogStep, dist, p[0], p[1], p[2]);
+            // Smaller jumps too (2026-11-12, user: "link seem to bounce when ragdolled"): the log had starts popping
+            // him 7-20 m (to where the last ragdoll ended) and sliding back over the next frames. A real ragdoll moves
+            // under 0.5 m in its first 4 frames, so 4 m there means the same stale-bodies problem.
+            // Since PlaceRagdollOnLink this is only a safety net, for big jumps: the 4 m rule fired on fast falls too
+            // (2026-11-12 log: skydiving starts "jumped 7 m" / "149 m" and were moved back up).
+            bool jumped = dist > 50.0f && g_ragdollLogStep <= 6;
+            if (jumped && g_ragdollActive && !g_rdShiftDone) {
+                g_rdShiftDone = true;
+                memcpy(g_rdShift, d, sizeof d);
+                Log("ragdoll: jumped %.0f m at frame %d, moving him back", dist, g_ragdollLogStep);
+                GameCall::RunOnMainThread(RagdollShiftJob);
+            }
         }
         g_ragdollLogStep++;
     }
