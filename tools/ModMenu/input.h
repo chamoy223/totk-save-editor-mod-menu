@@ -5,6 +5,9 @@
 
 // Patches totk.exe's SDL3 imports; safe to call more than once.
 void InputInstall();
+// Points totk.exe's import slot for `name` (from `dll`) at `hook`; *original gets the old target first. False if the
+// import isn't there or is already patched.
+bool PatchImport(const char* dll, const char* name, void* hook, void** original);
 
 // Set by the layer when the menu opens or closes; while true the game gets neutral controller input.
 void InputSetBlocked(bool blocked);

@@ -53,7 +53,101 @@ enum { SW_A, SW_B, SW_X, SW_Y };
 static const int kNintendoPad[4] = {BTN_EAST, BTN_SOUTH, BTN_NORTH, BTN_WEST};
 static const int kXboxPad[4] = {BTN_SOUTH, BTN_EAST, BTN_WEST, BTN_NORTH};
 static std::atomic<int> g_layout{-1};  // -1 not known yet (nintendo assumed), 0 nintendo, 1 xbox
-static int Sw(int b) { return (g_layout == 1 ? kXboxPad : kNintendoPad)[b]; }
+
+// Remapped buttons (2026-11-21, user swapped jump and attack in the port's Controls tab and the jump height slider
+// stopped working): totk.ini's bind_a / bind_b / bind_x / bind_y lines replace a Switch button's defaults, pad and
+// keyboard, with comma separated pad:<name> / key:<name> entries (pad:default / key:default = that part's default,
+// none = nothing). Each Switch button is kept as a set of pad buttons (bit per SDL button) and up to 4 keys.
+static const int kDefaultKey[4] = {'E', VK_SHIFT, VK_SPACE, VK_LBUTTON};
+static std::atomic<uint32_t> g_swPad[4] = {1u << BTN_EAST, 1u << BTN_SOUTH, 1u << BTN_NORTH, 1u << BTN_WEST};
+static std::atomic<int> g_swKey[4][4] = {{'E'}, {VK_SHIFT}, {VK_SPACE}, {VK_LBUTTON}};
+static bool SwIs(int b, int button) { return button >= 0 && button < 32 && (g_swPad[b] >> button & 1); }
+static bool SwPadDown(int b) {
+    uint32_t m = g_swPad[b];
+    for (int i = 0; i < BTN_COUNT && i < 32; i++) if (m >> i & 1 && g_buttons[i]) return true;
+    return false;
+}
+static int SwFirstPad(int b) {  // the pad button to fake a press on (InputPressB)
+    uint32_t m = g_swPad[b];
+    for (int i = 0; i < 32; i++) if (m >> i & 1) return i;
+    return -1;
+}
+static bool SwIsKey(int b, int vk) {
+    for (auto& k : g_swKey[b]) if (k && k == vk) return true;
+    return false;
+}
+typedef SHORT(WINAPI* GetAsyncKeyStateFn)(int);
+static GetAsyncKeyStateFn g_realAsyncKey;
+static bool SwKeyDown(int b) {
+    if (!g_realAsyncKey) return false;
+    for (auto& k : g_swKey[b]) if (k && (g_realAsyncKey(k) & 0x8000)) return true;
+    return false;
+}
+static bool SwDown(int b) { return SwPadDown(b) || SwKeyDown(b); }
+
+static int PadButtonByName(const std::string& n) {
+    static const struct { const char* name; int btn; } names[] = {
+        {"south", BTN_SOUTH}, {"east", BTN_EAST}, {"west", BTN_WEST}, {"north", BTN_NORTH}, {"back", BTN_BACK},
+        {"start", BTN_START}, {"lstick", BTN_LSTICK}, {"rstick", BTN_RSTICK}, {"l", BTN_LSHOULDER},
+        {"r", BTN_RSHOULDER}, {"dpad_up", BTN_DPAD_UP}, {"dpad_down", BTN_DPAD_DOWN}, {"dpad_left", BTN_DPAD_LEFT},
+        {"dpad_right", BTN_DPAD_RIGHT}};
+    for (auto& e : names) if (n == e.name) return e.btn;
+    return -1;  // zl / zr are triggers (axes): not watched here
+}
+
+static int KeyByName(const std::string& n) {
+    if (n.size() == 1 && isalnum((unsigned char)n[0])) return toupper((unsigned char)n[0]);
+    static const struct { const char* name; int vk; } names[] = {
+        {"space", VK_SPACE}, {"lshift", VK_SHIFT}, {"rshift", VK_SHIFT}, {"shift", VK_SHIFT}, {"lctrl", VK_CONTROL},
+        {"rctrl", VK_CONTROL}, {"ctrl", VK_CONTROL}, {"lalt", VK_MENU}, {"ralt", VK_MENU}, {"alt", VK_MENU},
+        {"tab", VK_TAB}, {"enter", VK_RETURN}, {"return", VK_RETURN}, {"escape", VK_ESCAPE}, {"backspace", VK_BACK},
+        {"mouse_l", VK_LBUTTON}, {"mouse_r", VK_RBUTTON}, {"mouse_m", VK_MBUTTON}, {"mouse_x1", VK_XBUTTON1},
+        {"mouse_x2", VK_XBUTTON2}, {"up", VK_UP}, {"down", VK_DOWN}, {"left", VK_LEFT}, {"right", VK_RIGHT}};
+    for (auto& e : names) if (n == e.name) return e.vk;
+    if (n.size() >= 2 && (n[0] == 'f') && isdigit((unsigned char)n[1])) { int f = atoi(n.c_str() + 1); if (f >= 1 && f <= 12) return VK_F1 + f - 1; }
+    return 0;
+}
+
+// Fills the sets from the layout, then applies totk.ini's bind_ lines; logs when the result changes.
+static void ApplyBinds(const std::string& ini, int layout) {
+    static const char letters[4] = {'a', 'b', 'x', 'y'};
+    std::string summary;
+    for (int b = 0; b < 4; b++) {
+        uint32_t pad = 1u << (layout == 1 ? kXboxPad : kNintendoPad)[b];
+        int keys[4] = {kDefaultKey[b], 0, 0, 0};
+        for (size_t p = 0; (p = ini.find("bind_", p)) != std::string::npos; p += 5) {
+            if (p > 0 && ini[p - 1] != '\n') continue;  // commented out or mid-line
+            if (p + 6 > ini.size() || tolower((unsigned char)ini[p + 5]) != letters[b]) continue;
+            size_t eq = ini.find_first_not_of(" \t", p + 6);
+            if (eq == std::string::npos || ini[eq] != '=') continue;  // e.g. bind_back
+            size_t end = ini.find('\n', eq);
+            std::string val = ini.substr(eq + 1, end == std::string::npos ? std::string::npos : end - eq - 1);
+            pad = 0;
+            int nk = 0;
+            for (int i = 0; i < 4; i++) keys[i] = 0;
+            size_t s = 0;
+            while (s < val.size()) {
+                size_t c = val.find(',', s);
+                std::string e = val.substr(s, c == std::string::npos ? std::string::npos : c - s);
+                s = c == std::string::npos ? val.size() : c + 1;
+                e.erase(0, e.find_first_not_of(" \t\r"));
+                e.erase(e.find_last_not_of(" \t\r") + 1);
+                for (char& ch : e) ch = (char)tolower((unsigned char)ch);
+                if (e == "pad:default") pad |= 1u << (layout == 1 ? kXboxPad : kNintendoPad)[b];
+                else if (!e.compare(0, 4, "pad:")) { int btn = PadButtonByName(e.substr(4)); if (btn >= 0) pad |= 1u << btn; }
+                else if (e == "key:default") { if (nk < 4) keys[nk++] = kDefaultKey[b]; }
+                else if (!e.compare(0, 4, "key:")) { int vk = KeyByName(e.substr(4)); if (vk && nk < 4) keys[nk++] = vk; }
+            }
+        }
+        g_swPad[b] = pad;
+        for (int i = 0; i < 4; i++) g_swKey[b][i] = keys[i];
+        char t[48];
+        snprintf(t, sizeof t, "%s%c pads %x key %x", b ? ", " : "", toupper(letters[b]), pad, keys[0]);
+        summary += t;
+    }
+    static std::string last;
+    if (summary != last) { last = summary; Log("input: buttons %s (bit = SDL button: 0 south, 1 east, 2 west, 3 north)", summary.c_str()); }
+}
 
 static std::string ReadShared(const std::wstring& path) {
     HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
@@ -102,8 +196,9 @@ static void RefreshLayout() {
     }
     if (layout >= 0 && layout != g_layout) {
         g_layout = layout;
-        Log("input: pad layout %s (jump = %s button)", layout ? "xbox" : "nintendo", layout ? "left" : "top");
+        Log("input: pad layout %s", layout ? "xbox" : "nintendo");
     }
+    ApplyBinds(ini, g_layout == 1 ? 1 : 0);
 }
 
 // Moon jump: while the gate is on (menu: moon jump ticked and Link in the air), a jump press (Switch X, key Space)
@@ -143,14 +238,14 @@ static bool HookButton(void* pad, int button) {
         }
         else if (!g_holdFired && now - g_holdSince >= g_holdMs) { g_holdFired = true; g_toggle = true; }
     }
-    if (!g_blocked && button == Sw(SW_B) && NowMs() < g_pressBUntil) return true;
-    if (button == Sw(SW_B) && g_swallowB) {
+    if (!g_blocked && button == SwFirstPad(SW_B) && NowMs() < g_pressBUntil) return true;
+    if (SwIs(SW_B, button) && g_swallowB) {
         if (down) return false;
         g_swallowB = false;
     }
     if (g_blocked || g_gameBlocked) return false;
     if (button == BTN_DPAD_DOWN && g_hideWhistle) return false;  // the whistle is the ragdoll key
-    if (button == Sw(SW_X)) return GateJump(g_padJump, down);
+    if (SwIs(SW_X, button)) return GateJump(g_padJump, down);
     return down;
 }
 
@@ -172,15 +267,13 @@ static bool HookSensor(void* pad, int type, float* data, int count) {
 // Keyboard and mouse: totk.exe doesn't use SDL for them. It polls keys (and mouse buttons) with GetAsyncKeyState and
 // reads mouse movement through raw input (GetRawInputData), neither of which passes through the window procedure, so
 // those are blocked here too.
-typedef SHORT(WINAPI* GetAsyncKeyStateFn)(int);
 typedef UINT(WINAPI* GetRawInputDataFn)(HRAWINPUT, UINT, LPVOID, PUINT, UINT);
-static GetAsyncKeyStateFn g_realAsyncKey;
 static GetRawInputDataFn g_realRawInput;
 
 static SHORT WINAPI HookGetAsyncKeyState(int vk) {
     SHORT r = g_realAsyncKey(vk);
     if (g_blocked || g_gameBlocked) return 0;
-    if (vk == VK_SPACE) return GateJump(g_keyJump, (r & 0x8000) != 0) ? r : 0;
+    if (SwIsKey(SW_X, vk)) return GateJump(g_keyJump, (r & 0x8000) != 0) ? r : 0;
     return r;
 }
 
@@ -194,7 +287,7 @@ static UINT WINAPI HookGetRawInputData(HRAWINPUT h, UINT cmd, LPVOID data, PUINT
 
 // Points totk.exe's import slot for `name` (from `dll`) at `hook`. *original is set before the slot changes, since
 // the game may call through it at once. Returns false if the import isn't there (or is already patched).
-static bool PatchImport(const char* dll, const char* name, void* hook, void** original) {
+bool PatchImport(const char* dll, const char* name, void* hook, void** original) {
     auto* base = (uint8_t*)GetModuleHandleW(nullptr);
     auto* dos = (IMAGE_DOS_HEADER*)base;
     auto* nt = (IMAGE_NT_HEADERS64*)(base + dos->e_lfanew);
@@ -255,8 +348,8 @@ void InputMoveStick(float* x, float* y) {
 
 bool InputSprintHeld() {
     if (g_blocked) return false;
-    // Sprint is the Switch's B (bottom button on nintendo layout, right on xbox; Sw), or Shift.
-    return g_buttons[Sw(SW_B)] || (g_realAsyncKey && (g_realAsyncKey(VK_SHIFT) & 0x8000));
+    // Sprint is the Switch's B (bottom button on nintendo layout, right on xbox, or as remapped), or its key (Shift).
+    return SwDown(SW_B);
 }
 
 int InputRawAxis(int axis) { return axis >= 0 && axis < AXIS_COUNT ? g_axes[axis].load() : 0; }
@@ -276,21 +369,21 @@ float InputFlyVertical() {
 
 bool InputAttackHeld() {
     if (g_blocked) return false;
-    // Attack is the Switch's Y (left button on nintendo layout, top on xbox; Sw), or the left mouse button.
-    return g_buttons[Sw(SW_Y)] || (g_realAsyncKey && (g_realAsyncKey(VK_LBUTTON) & 0x8000));
+    // Attack is the Switch's Y (left button on nintendo layout, top on xbox, or as remapped), or its key (left mouse).
+    return SwDown(SW_Y);
 }
 
 bool InputConfirmDown() {
     if (g_blocked) return false;
-    // Switch A (right button on nintendo layout, bottom on xbox; Sw), or E (bind_A default).
-    return g_buttons[Sw(SW_A)] || (g_realAsyncKey && (g_realAsyncKey('E') & 0x8000));
+    // Switch A (right button on nintendo layout, bottom on xbox, or as remapped), or its key (E).
+    return SwDown(SW_A);
 }
 
 bool InputJumpDown() {
     RefreshLayout();  // render thread, every frame (TickJump); throttled to every 5 s
     if (g_blocked) return false;
-    // Switch X (top button on nintendo layout, left on xbox; Sw), or Space (bind_X default).
-    return g_buttons[Sw(SW_X)] || (g_realAsyncKey && (g_realAsyncKey(VK_SPACE) & 0x8000));
+    // Switch X (top button on nintendo layout, left on xbox, or as remapped), or its key (Space).
+    return SwDown(SW_X);
 }
 
 bool InputWhistleDown() {

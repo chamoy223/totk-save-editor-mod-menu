@@ -639,14 +639,21 @@ static std::atomic<uintptr_t> g_heldWeapon{0};
 static std::atomic<bool> g_heldBusy{false};
 static std::atomic<long long> g_heldLast{-100000};
 
-static bool ProcNear(uintptr_t proc, const char* want, const float link[3], float* dist2) {
+// A melee weapon actor (sword, claymore, spear): what can carry the perks. Bows, shields, quivers and sheaths can't.
+static bool IsMeleeName(const char* n) {
+    return !strncmp(n, "Weapon_Sword_", 13) || !strncmp(n, "Weapon_Lsword_", 14) || !strncmp(n, "Weapon_Spear_", 13);
+}
+
+// `want` empty = any melee weapon; `got` (64 bytes) receives the actor's name.
+static bool ProcNear(uintptr_t proc, const char* want, const float link[3], float* dist2, char* got = nullptr) {
     uint64_t vt = 0;
     uintptr_t name = 0;
     uint32_t state = 0;
     char n[64] = {};
     float p[3];
     if (!SafeRead(proc, &vt, 8) || vt != kProcType || !SafeRead(proc + 0x18, &name, 8) || !name) return false;
-    if (!SafeRead(name, n, sizeof n - 1) || strcmp(n, want)) return false;
+    if (!SafeRead(name, n, sizeof n - 1) || (want[0] ? strcmp(n, want) != 0 : !IsMeleeName(n))) return false;
+    if (got) memcpy(got, n, sizeof n);
     if (!SafeRead(proc + 0x24, &state, 4) || state < 4 || state > 6 || !SafeRead(proc + 0x2b4, p, sizeof p)) return false;
     float dx = p[0] - link[0], dy = p[1] - link[1], dz = p[2] - link[2];
     *dist2 = dx * dx + dy * dy + dz * dz;
@@ -661,19 +668,24 @@ static uint64_t* PerkBits(uintptr_t proc) {
     return (uint64_t*)(weapon + 0x498);
 }
 
+// The equipped weapon's name, when Pouch.Weapon.EquipIndex says (it read -1 in a 2026-11-21 save while Link had
+// Weapon_Sword_108 on his back, which kept the perks from ever finding his weapon); otherwise "" = the nearest melee
+// weapon within 3 m of Link.
 uint64_t* HeldWeaponPerks(char* name, size_t nameSize, uintptr_t* procOut) {
     uintptr_t link = LinkProc();
+    if (!link) return nullptr;
     int32_t slot = -1;
     std::vector<std::string> names;
-    if (!link || !GetIntArray("Pouch.Weapon.EquipIndex", 0, 0, slot) || slot < 0 || !PouchNames("Weapon", names, nullptr) ||
-        slot >= (int)names.size() || names[slot].empty())
-        return nullptr;
-    std::string want = names[slot];
+    std::string want;
+    if (GetIntArray("Pouch.Weapon.EquipIndex", 0, 0, slot) && slot >= 0 && PouchNames("Weapon", names, nullptr) &&
+        slot < (int)names.size())
+        want = names[slot];
     float lp[3], d2;
     if (!SafeRead(link + 0x2b4, lp, sizeof lp)) return nullptr;
     uintptr_t p = g_heldWeapon;
-    if (p && ProcNear(p, want.c_str(), lp, &d2)) {
-        if (name) snprintf(name, nameSize, "%s", want.c_str());
+    char got[64] = {};
+    if (p && ProcNear(p, want.c_str(), lp, &d2, got)) {
+        if (name) snprintf(name, nameSize, "%s", got);
         if (procOut) *procOut = p;
         return PerkBits(p);
     }
@@ -683,8 +695,12 @@ uint64_t* HeldWeaponPerks(char* name, size_t nameSize, uintptr_t* procOut) {
         std::thread([want, l0 = lp[0], l1 = lp[1], l2 = lp[2]] {
             float link[3] = {l0, l1, l2}, best = 1e9f, d;
             uintptr_t found = 0;
-            WalkActors([&](uintptr_t proc) { if (ProcNear(proc, want.c_str(), link, &d) && d < best) { best = d; found = proc; } });
-            if (found && found != g_heldWeapon) Log("held weapon: %s, actor %llx", want.c_str(), (unsigned long long)found);
+            char n[64] = {}, foundName[64] = {};
+            WalkActors([&](uintptr_t proc) {
+                if (ProcNear(proc, want.c_str(), link, &d, n) && d < best && PerkBits(proc)) { best = d; found = proc; memcpy(foundName, n, sizeof n); }
+            });
+            if (found && found != g_heldWeapon)
+                Log("held weapon: %s, actor %llx%s", foundName, (unsigned long long)found, want.empty() ? " (nearest; no equip index)" : "");
             g_heldWeapon = found;
             g_heldBusy = false;
         }).detach();

@@ -451,6 +451,8 @@ unsigned long long MenuMapTexture(int layer, unsigned* w, unsigned* h) {
     return (unsigned long long)(uintptr_t)t.set;
 }
 
+static void InstallPresentHook();
+
 static bool InitImGui(SwapData* sw, VkQueue queue, uint32_t family) {
     DeviceData* d = sw->dev;
     g_uiQueue = queue;
@@ -470,6 +472,7 @@ static bool InitImGui(SwapData* sw, VkQueue queue, uint32_t family) {
         BringGameToFront(g_hwnd);
         FixStartFullscreen(g_hwnd);
         InputInstall();
+        InstallPresentHook();
         GameCall::Install();
     }
     if (!ImGui_ImplVulkan_LoadFunctions(d->inst->apiVersion, ImGuiLoader, d)) { Log("ImGui vulkan function load failed"); return false; }
@@ -795,7 +798,39 @@ static VKAPI_ATTR void VKAPI_CALL Layer_DestroySwapchainKHR(VkDevice device, VkS
     d->DestroySwapchainKHR(device, swapchain, alloc);
 }
 
+// Recording apps (2026-11-21, user: Medal clips have no menu): Medal, OBS and Steam add implicit Vulkan layers, and
+// the loader puts implicit layers above layers enabled by environment (ours), so they copied each frame before the
+// menu was drawn into it. totk.exe calls vulkan-1.dll's vkQueuePresentKHR from its import table, so the menu also
+// takes that import (PresentHook): it draws the menu first and then presents through the whole layer chain, so
+// recorders above us get the frame with the menu in it. The layer's own present then just passes the frame on
+// (t_inPresentHook); if the game ever presented some other way, the layer draws the menu as before.
+// A file named "no_present_hook" in the Mod Menu folder turns this off.
+static thread_local bool t_inPresentHook;
+static PFN_vkQueuePresentKHR g_realPresent;  // vulkan-1.dll's vkQueuePresentKHR (the top of the layer chain)
+static VkResult PresentWithMenu(VkQueue queue, const VkPresentInfoKHR* info, bool fromHook);
+
+static VKAPI_ATTR VkResult VKAPI_CALL PresentHook(VkQueue queue, const VkPresentInfoKHR* info) {
+    t_inPresentHook = true;
+    VkResult r = PresentWithMenu(queue, info, true);
+    t_inPresentHook = false;
+    return r;
+}
+
+static void InstallPresentHook() {
+    if (GetFileAttributesW((ModDir() + L"no_present_hook").c_str()) != INVALID_FILE_ATTRIBUTES) {
+        Log("present hook off (no_present_hook file): recorders like Medal won't see the menu");
+        return;
+    }
+    bool ok = PatchImport("vulkan-1.dll", "vkQueuePresentKHR", (void*)&PresentHook, (void**)&g_realPresent);
+    Log("present hook: %s", ok ? "on (the menu is drawn before recorders like Medal copy the frame)" : "not installed");
+}
+
 static VKAPI_ATTR VkResult VKAPI_CALL Layer_QueuePresentKHR(VkQueue queue, const VkPresentInfoKHR* info) {
+    if (t_inPresentHook) return GetDevice(queue)->QueuePresentKHR(queue, info);  // the menu is already in the frame
+    return PresentWithMenu(queue, info, false);
+}
+
+static VkResult PresentWithMenu(VkQueue queue, const VkPresentInfoKHR* info, bool fromHook) {
     QueueInfo qi{};
     SwapData* sw = nullptr;
     {
@@ -805,17 +840,19 @@ static VKAPI_ATTR VkResult VKAPI_CALL Layer_QueuePresentKHR(VkQueue queue, const
         if (info->swapchainCount == 1) { auto s = g_swaps.find(info->pSwapchains[0]); if (s != g_swaps.end()) sw = s->second; }
     }
     DeviceData* d = qi.dev ? qi.dev : GetDevice(queue);
+    // From the hook: present through the whole chain (recorders above us included); from the layer: the next layer.
+    PFN_vkQueuePresentKHR next = fromHook ? g_realPresent : d->QueuePresentKHR;
     if (!sw || !qi.dev || g_failed || !(qi.dev->families[qi.family].queueFlags & VK_QUEUE_GRAPHICS_BIT) || !sw->hwnd)
-        return d->QueuePresentKHR(queue, info);
+        return next(queue, info);
 
     std::lock_guard<std::recursive_mutex> lk(g_ui);
     if (!g_ready) {
         g_ready = InitImGui(sw, queue, qi.family);
-        if (!g_ready) { g_failed = true; Log("overlay disabled"); return d->QueuePresentKHR(queue, info); }
+        if (!g_ready) { g_failed = true; Log("overlay disabled"); return next(queue, info); }
     }
     if (sw->framebuffers.empty() || sw->poolFamily != qi.family) {
         DestroySwapResources(sw);
-        if (!MakeSwapResources(sw, qi.family)) { Log("swapchain resources failed"); g_failed = true; return d->QueuePresentKHR(queue, info); }
+        if (!MakeSwapResources(sw, qi.family)) { Log("swapchain resources failed"); g_failed = true; return next(queue, info); }
     }
     g_extent = sw->extent;
 
@@ -851,7 +888,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL Layer_QueuePresentKHR(VkQueue queue, const
     MenuTick();
     bool probe = MenuWantsScreenProbe();
     if (!probe && !sw->readValid.empty()) sw->readValid.assign(sw->readValid.size(), false);
-    if (!g_open && !toast && !MenuWantsHud()) return d->QueuePresentKHR(queue, info);
+    if (!g_open && !toast && !MenuWantsHud()) return next(queue, info);
 
     // This image's previous overlay work is done (so its probe copy, if any, can be read).
     uint32_t idx = info->pImageIndices[0];
@@ -927,12 +964,12 @@ static VKAPI_ATTR VkResult VKAPI_CALL Layer_QueuePresentKHR(VkQueue queue, const
     si.signalSemaphoreCount = 1;
     si.pSignalSemaphores = &sw->done[idx];
     VkResult sr = d->QueueSubmit(queue, 1, &si, sw->fences[idx]);
-    if (sr != VK_SUCCESS) { Log("menu submit failed: %d", (int)sr); g_failed = true; return d->QueuePresentKHR(queue, info); }
+    if (sr != VK_SUCCESS) { Log("menu submit failed: %d", (int)sr); g_failed = true; return next(queue, info); }
 
     VkPresentInfoKHR p = *info;
     p.waitSemaphoreCount = 1;
     p.pWaitSemaphores = &sw->done[idx];
-    return d->QueuePresentKHR(queue, &p);
+    return next(queue, &p);
 }
 
 // ---------- Loader interface ----------

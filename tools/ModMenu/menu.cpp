@@ -1414,7 +1414,7 @@ static bool g_ragdollStopPending;
 // So the first use is primed: start + stop in one job, then the real start kRagdollPrimeDelay later.
 static bool g_ragdollPrimed;
 static double g_ragdollStartAt;    // a primed start waiting for this time, 0 = none
-static const double kRagdollPrimeDelay = 0.25;
+static const double kRagdollPrimeDelay = 0.07;  // a couple of game frames, for the skeleton to follow him in mode 4
 static float g_ragdollPos0[3];     // Link before the start, to log any jump
 static int g_ragdollLogStep;
 static char g_ragdollStatus[96] = "";
@@ -1432,7 +1432,21 @@ static uint64_t FakeNode(void* cpu, uintptr_t proc) {
 
 static uintptr_t g_ragdollPrimedProc;  // priming is per actor: loading a save makes a new Link
 static uint64_t FindRagdollComponent(void* cpu, uintptr_t proc);
+static uint32_t ReadGuest32(uint64_t a);
 
+// The teleport at the start of a ragdoll, from the decomp (2026-11-21):
+// - FUN_7101f4eb28 (ragdoll set-mode; x0 = ragdoll, x1 = params {.., u32 mode +0x10, actor +0x18}, filled by
+//   FUN_7101d00040(params, actor)): in the limp modes 1 / 2 Link's character controller (*(ragdoll + 0x20)) follows the
+//   ragdoll skeleton's "Skl_Root" bone, whose pose is only refreshed while the ragdoll runs. Starting far from where
+//   the last ragdoll ended (or after loading: the world origin) made him jump there for a frame.
+// - The animation-driven mode 4 (parasailing) does the reverse: the skeleton follows his animation. So a start far
+//   from the last ragdoll is primed: mode 4 first, the real (limp) start kRagdollPrimeDelay later.
+// - Mode 4 also detaches the root body from the skeleton's last slot (FUN_71007fd180(skeleton, 0)) and the limp modes
+//   don't attach it again (the game's stop FUN_7100cff4dc does: FUN_71007fd180(skeleton, *(ragdoll + 0x38))). Without
+//   it the camera and his standing body stayed where the button was pressed (2026-11-21), so the start job does it.
+// A start within 3 m of where the last ragdoll of this Link ended needs no prime and is instant.
+static const uint64_t kRagdollSetMode = 0x7001f4eb28, kRagdollParams = 0x7001d00040, kSkeletonAttachRoot = 0x70007fd180;
+static bool g_ragdollPreparing;  // in mode 4 from the prime: the start must reattach the root body, a cancel must stop it
 static void RagdollPrimeJob(void* cpu) {
     uintptr_t proc = GameData::LinkProc();
     if (!proc || !GameData::LinkPlayerComponent()) {
@@ -1440,17 +1454,22 @@ static void RagdollPrimeJob(void* cpu) {
         g_ragdollUntil = g_ragdollStartAt = 0;
         return;
     }
+    if (!g_ragdollUntil) return;  // cancelled before this ran
     g_ragdollPrimedProc = proc;
-    uint64_t node = FakeNode(cpu, proc);
-    uint64_t a[1] = {node};
-    GameCall::Call(cpu, kRagdollStart, 1, a);
-    node = FakeNode(cpu, proc);
-    *(uint8_t*)(node + 0xfc) = 1;
-    GameCall::Call(cpu, kRagdollStop, 1, a);
-    // Start + stop alone didn't help (2026-11-10 log: the first real start still put him 325 m away, at the world
-    // origin); the real fix is PlaceRagdollOnLink in the start job.
     g_ragdollPrimed = true;
-    Log("ragdoll: primed (start + stop)");
+    uint64_t rag = FindRagdollComponent(cpu, proc);
+    if (!rag) { Log("ragdoll: prime couldn't find the ragdoll component"); return; }
+    uint64_t params = GameCall::Scratch(cpu) + 0x300;  // clear of the stand-in node and the matrices
+    memset((void*)params, 0, 0x20);
+    ((float*)params)[0] = ((float*)params)[1] = 1.0f;
+    uint64_t p[2] = {params, (uint64_t)proc};
+    GameCall::Call(cpu, kRagdollParams, 2, p);
+    uint32_t before = ReadGuest32(rag + 0x14c);
+    *(uint32_t*)(params + 0x10) = 4;  // parasailing: the skeleton follows his animation
+    uint64_t q[2] = {rag, params};
+    GameCall::Call(cpu, kRagdollSetMode, 2, q);
+    g_ragdollPreparing = true;
+    Log("ragdoll: primed (mode %u -> %u, skeleton follows Link)", before, ReadGuest32(rag + 0x14c));
 }
 
 // ---------- Ragdoll launch ----------
@@ -1480,7 +1499,9 @@ static const float kRdMaxSeconds = 15.0f;
 static const float g_rdLimp = 0.5f;     // seconds limp before the throw (user: "like half a sec"; no slider)
 static double g_rdLaunchAt;             // when the throw happens
 static bool g_rdLaunched;               // the throw has happened
-static const int kRdPushFrames = 3;     // the throw is applied on this many frames in a row
+// The throw is one push (2026-11-24, user: the launch "seems to twitch in the air when thrown"): with 3 pushes on 3
+// frames in a row, the 2nd and 3rd reset the already tumbling ragdoll to the starting velocity.
+static const int kRdPushFrames = 1;
 
 static uint32_t ReadGuest32(uint64_t a) {
     uint32_t v = 0;
@@ -1522,42 +1543,6 @@ static int RagdollBodies(void* cpu, uint64_t rag, uint64_t* out, int max) {
         if (uint64_t b = GameCall::Call(cpu, kSkeletonBody, 2, args)) out[k++] = b;
     }
     if (uint64_t root = ReadGuest64(rag + 0x38)) out[k++] = root;
-    return k;
-}
-
-// The teleport / bounce at the start of a ragdoll (2026-11-12, user: "i want the teleport to never happen in the first
-// place"): FUN_7101f4eb28 (mode 2 = "dead"; the mode names at 0x71036cede0: none, rolling, dead, climbing, parasailing,
-// pushedwind, deadlanding) only switches the ragdoll to simulated (FUN_71029c22c8 blend 1.0, FUN_71029c1fd0 clears
-// bit 0 on every ragdoll body) and hands the bodies Link's velocity (FUN_7101f4ef54). Nothing moves them to Link, so
-// the simulation carries on from wherever they last were: the world origin after loading, or where the last ragdoll
-// ended. So right after the start, in the same job, every ragdoll body is warped onto Link with set-transform (the
-// physics' own warp for dynamic bodies), keeping the pose they have: the root body over his position, the lowest body
-// just above his feet. Their +0x98 matrices can't be trusted to show where the simulation has them (before the first
-// start they read near Link while the bodies were at the origin), so the warp is done every time, even when it's tiny.
-static int PlaceRagdollOnLink(void* cpu, uintptr_t proc, const float at[3]) {
-    uint64_t rag = FindRagdollComponent(cpu, proc);
-    static uint64_t bodies[129];
-    static float m[129][12];  // main thread only
-    int n = rag ? RagdollBodies(cpu, rag, bodies, 129) : 0, k = 0;
-    float lowest = 1e30f;
-    for (int i = 0; i < n; i++) {
-        SIZE_T got = 0;
-        if (!ReadProcessMemory(GetCurrentProcess(), (void*)(bodies[i] + 0x98), m[k], sizeof m[k], &got)) continue;
-        if (!(fabsf(m[k][3]) < 1e5f && fabsf(m[k][7]) < 1e5f && fabsf(m[k][11]) < 1e5f)) continue;  // NaN / junk
-        if (m[k][7] < lowest) lowest = m[k][7];
-        bodies[k++] = bodies[i];
-    }
-    if (!k) { Log("ragdoll: couldn't place the bodies on Link (%d found)", n); return 0; }
-    const float* root = m[k - 1];  // RagdollBodies puts the root body last
-    float d[3] = {at[0] - root[3], at[1] + 0.1f - lowest, at[2] - root[11]};
-    uint64_t mtx = GameCall::Scratch(cpu) + 0x200;  // clear of the stand-in node
-    for (int i = 0; i < k; i++) {
-        m[i][3] += d[0]; m[i][7] += d[1]; m[i][11] += d[2];
-        memcpy((void*)mtx, m[i], sizeof m[i]);
-        uint64_t args[2] = {bodies[i], mtx};
-        GameCall::Call(cpu, 0x700025a450, 2, args);  // set-transform
-    }
-    Log("ragdoll: %d bodies placed on Link (they were %.1f m away)", k, sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]));
     return k;
 }
 
@@ -1659,10 +1644,26 @@ static void GodModeJob(void* cpu) {
     g_godJobQueued = false;
 }
 
+// Loaded = Link is in the world and the game has had no pause request for kSettledAfter seconds (2026-11-21, user: god
+// mode restored at start "didn't work till i reapplied it"). The 19:33 log had it switched on at 19:33:14 while the
+// loading pauses were still active (ec94b0f4, then 33d6ecce, 5cf23aab, none from 19:33:17.7): the end of loading reset
+// his invincibility without emptying the flag list, so the menu thought it was still on. Remembered cheats and god
+// mode on a new Link (after loading a save) wait for this.
+static const double kSettledAfter = 1.5;
+static bool GameSettled() {
+    static double calmSince;
+    double now = NowSeconds();
+    float p[3];
+    if (!GameData::LinkPos(p) || GameData::PauseActive(0)) { calmSince = 0; return false; }
+    if (!calmSince) calmSince = now;
+    return now - calmSince >= kSettledAfter;
+}
+
 static void TickGodMode() {
     if (!g_godMode && !g_godProc) return;
     uintptr_t proc = GameData::LinkProc();
-    bool need = g_godMode ? (proc && g_godProc != proc) : g_godProc != 0;
+    // Turning it on for a new Link waits until loading has finished; turning it off never waits.
+    bool need = g_godMode ? (proc && g_godProc != proc && GameSettled()) : g_godProc != 0;
     if (g_godJobQueued && NowSeconds() - g_godQueuedAt > 1.0) g_godJobQueued = false;  // lost in the shared slot
     if (need && !g_godJobQueued.exchange(true)) {
         g_godQueuedAt = NowSeconds();
@@ -1853,7 +1854,9 @@ static void TickFly() {
         g_flyModeQueuedAt = now;
         GameCall::RunOnMainThread(FlyModeJob);
     }
-    InputSetGameBlocked(g_ragdollUntil != 0 || g_flyOn || g_rwActive);
+    // Ragdoll: only while he's limp (g_ragdollActive; the start job also blocks in the same game frame), so he keeps
+    // running through the prime and the game hands his real speed to the ragdoll.
+    InputSetGameBlocked(g_ragdollActive || g_flyOn || g_rwActive);
     if (!g_flyOn) return;
 
     // The wanted velocity: stick relative to the camera (forward = camera -> Link, flattened), triggers up / down.
@@ -1952,6 +1955,11 @@ static void RagdollStandingBody(void* cpu, uintptr_t proc, bool on) {
     }
 }
 
+// Plain ragdoll (2026-11-24, user: "link just ragdolling, no adding to his momentum, no jittering no teleporting"):
+// the game's own start (abyss node start: mode 2, which hands his velocity to the ragdoll itself, FUN_7101f4ef54),
+// after the mode-4 prime (RagdollPrimeJob, always) and with the root body attached again. Removed: warping the bodies
+// onto him (PlaceRagdollOnLink: mirror jumps, lost momentum), the menu's own momentum pushes, the instant start near
+// the last ragdoll. Controls stay live until he's limp, then go off in the same game frame.
 static void RagdollStartJob(void* cpu) {
     uintptr_t proc = GameData::LinkProc();
     if (!proc || !GameData::LinkPlayerComponent()) { strcpy(g_ragdollStatus, "Couldn't find Link's actor"); g_ragdollUntil = 0; return; }
@@ -1961,10 +1969,24 @@ static void RagdollStartJob(void* cpu) {
     uint64_t a[1] = {node};
     GameCall::Call(cpu, kRagdollStart, 1, a);
     bool on = *(uint8_t*)(node + 0xfc) != 0;
+    // Controls off in the same game frame he goes limp (2026-11-22, user: "now he seems to enter the crouch
+    // animation"): TickFly (render thread) only blocks them a frame later, and stick / button input reaching a limp
+    // Link plays crouch / attack animations. Set active first so TickFly doesn't unblock in between.
     if (on) {
-        PlaceRagdollOnLink(cpu, proc, g_ragdollPos0);
-        RagdollStandingBody(cpu, proc, false);
+        g_ragdollActive = true;
+        InputSetGameBlocked(true);
     }
+    if (g_ragdollPreparing) {  // from the prime's mode 4: attach the root body again, as the game's stop would
+        g_ragdollPreparing = false;
+        uint64_t rag = FindRagdollComponent(cpu, proc);
+        uint64_t skel = rag ? ReadGuest64(rag + 0x30) : 0, root = rag ? ReadGuest64(rag + 0x38) : 0;
+        if (skel && root) {
+            uint64_t args[2] = {skel, root};
+            GameCall::Call(cpu, kSkeletonAttachRoot, 2, args);
+        }
+        Log("ragdoll: root body %s", skel && root ? "attached again" : "NOT attached (no skeleton / root)");
+    }
+    if (on) RagdollStandingBody(cpu, proc, false);  // as the game's abyss node does when he goes limp
     g_ragdollActive = on;
     g_ragdollOnAt = NowSeconds();
     g_rdStuckChecked = false;
@@ -1993,6 +2015,7 @@ static void RagdollStopJob(void* cpu) {
     }
     strcpy(g_ragdollStatus, "Back on his feet");
     Log("ragdoll: stop called");
+    g_ragdollPreparing = false;
     g_ragdollActive = false;
     g_ragdollStopPending = false;
 }
@@ -2004,21 +2027,21 @@ static void StartRagdoll() {
     if (!GameData::LinkPlayerComponent()) { strcpy(g_ragdollStatus, "Looking for Link... press again in a moment"); return; }
     GameData::LinkPos(g_ragdollPos0);
     strcpy(g_ragdollStatus, "Going limp...");
-    if (g_ragdollPrimedProc != GameData::LinkProc()) g_ragdollPrimed = false;
-    if (g_ragdollPrimed) {
-        g_ragdollUntil = NowSeconds() + g_ragdollSeconds;
-        GameCall::RunOnMainThread(RagdollStartJob);
-    } else {
-        g_ragdollStartAt = NowSeconds() + kRagdollPrimeDelay;
-        g_ragdollUntil = g_ragdollStartAt + g_ragdollSeconds;
-        GameCall::RunOnMainThread(RagdollPrimeJob);
-    }
+    g_ragdollPrimed = false;  // every start: mode-4 prime first (no teleport), the limp start kRagdollPrimeDelay later
+    g_ragdollStartAt = NowSeconds() + kRagdollPrimeDelay;
+    g_ragdollUntil = g_ragdollStartAt + g_ragdollSeconds;
+    GameCall::RunOnMainThread(RagdollPrimeJob);
 }
 
 static void StopRagdoll() {
     if (!g_ragdollUntil) return;
     g_ragdollUntil = 0;
-    if (g_ragdollStartAt) { g_ragdollStartAt = 0; strcpy(g_ragdollStatus, ""); return; }  // only primed so far
+    if (g_ragdollStartAt) {  // only primed so far: take the ragdoll out of the prime's mode 4 again
+        g_ragdollStartAt = 0;
+        strcpy(g_ragdollStatus, "");
+        if (g_ragdollPreparing) { g_ragdollStopPending = true; GameCall::RunOnMainThread(RagdollStopJob); }
+        return;
+    }
     g_ragdollStopPending = true;
     GameCall::RunOnMainThread(RagdollStopJob);
 }
@@ -2036,24 +2059,43 @@ static float g_rdmLast[3];
 static double g_rdmLastT, g_rdmStillSince;
 static float g_rdmVy;
 
+// "Landed" = he hasn't gone anywhere over the last 0.5 s: the last 6 samples (0.1 s apart) all lie within kRdSettled
+// of their average (2026-11-24, user: a ragdoll wobbling back and forth on the ground "prevent[ed] me from standing back
+// up", because the old rule wanted under 1 m/s between every two samples).
+static const float kRdSettled = 0.35f;  // m
+static float g_rdmHist[6][3];
+static int g_rdmCount;
+
 static void TrackRagdollMotion(double now) {
-    if (!g_ragdollActive) { g_rdmLastT = 0; g_rdmStillSince = 0; g_rdmVy = 0; return; }
+    if (!g_ragdollActive) { g_rdmLastT = 0; g_rdmStillSince = 0; g_rdmVy = 0; g_rdmCount = 0; return; }
     float p[3];
     if (!GameData::LinkPos(p)) return;
     if (!g_rdmLastT) { memcpy(g_rdmLast, p, sizeof p); g_rdmLastT = now; return; }
     double dt = now - g_rdmLastT;
     if (dt < 0.1) return;
-    float dx = p[0] - g_rdmLast[0], dy = p[1] - g_rdmLast[1], dz = p[2] - g_rdmLast[2];
-    float speed = sqrtf(dx * dx + dy * dy + dz * dz) / (float)dt;
-    g_rdmVy = dy / (float)dt;
-    if (speed < 1.0f) { if (!g_rdmStillSince) g_rdmStillSince = now; }
+    g_rdmVy = (p[1] - g_rdmLast[1]) / (float)dt;
+    memmove(g_rdmHist[1], g_rdmHist[0], sizeof g_rdmHist - sizeof g_rdmHist[0]);
+    memcpy(g_rdmHist[0], p, sizeof p);
+    if (g_rdmCount < 6) g_rdmCount++;
+    bool settled = false;
+    if (g_rdmCount == 6) {
+        float avg[3] = {};
+        for (auto& h : g_rdmHist) for (int i = 0; i < 3; i++) avg[i] += h[i] / 6.0f;
+        settled = true;
+        for (auto& h : g_rdmHist) {
+            float dx = h[0] - avg[0], dy = h[1] - avg[1], dz = h[2] - avg[2];
+            if (dx * dx + dy * dy + dz * dz > kRdSettled * kRdSettled) { settled = false; break; }
+        }
+    }
+    if (settled) { if (!g_rdmStillSince) g_rdmStillSince = now; }
     else g_rdmStillSince = 0;
     memcpy(g_rdmLast, p, sizeof p);
     g_rdmLastT = now;
 }
 
 static bool RagdollMayGetUp(double now) {
-    return g_rdmVy < -4.0f || (g_rdmStillSince && now - g_rdmStillSince > 0.5);
+    (void)now;  // the settle window (6 samples, 0.5 s) is already the wait
+    return g_rdmVy < -4.0f || g_rdmStillSince != 0;
 }
 
 static void TickRagdoll() {
@@ -4620,8 +4662,8 @@ static void TickCheatMemory() {
     if (now < next) return;
     next = now + 1.0;
     if (!g_cheatsArmed) {
-        float p[3];
-        if (!GameData::LinkPos(p)) return;  // title screen / loading
+        next = now + 0.25;
+        if (!GameSettled()) return;  // title screen / still loading
         g_cheatsArmed = true;
         if (FILE* f = _wfopen((ModDir() + L"cheats.ini").c_str(), L"r")) {
             char line[512];

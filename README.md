@@ -42,7 +42,7 @@ while the game is running, and closes the open save when the game starts.
 ## Install
 
 **You need:** Windows 10 or 11 (64-bit) and the TotK PC recompile with game version 1.4.3 (tested with port 0.3.1,
-0.3.10, 0.3.13 and 0.4.0). The save editor also needs the [.NET 8 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/8.0)
+0.3.10, 0.3.13, 0.4.0, 0.4.1 and 0.5.0). The save editor also needs the [.NET 8 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/8.0)
 (Windows offers to download it the first time you open the editor if it's missing). Nothing else.
 
 1. **Back up your saves**: copy the `profile\save` folder from your game folder somewhere safe.

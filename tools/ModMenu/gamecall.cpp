@@ -551,11 +551,11 @@ int CheckExe(const wchar_t* exePath, const wchar_t* modDir, void (*out)(const ch
     if (rva[2] && rva[3]) say("OK", "fullscreen-at-start fix: gfx_cfg_fullscreen / toggle_fullscreen present");
     else say("WARN", "gfx_cfg_fullscreen / toggle_fullscreen missing: the fullscreen-at-start fix stays off (harmless)");
 
-    // Imports the input hooks patch.
+    // Imports the input hooks and the present hook (menu drawn before recorders like Medal copy the frame) patch.
     struct Want { const char* dll; const char* fn; bool found; } want[] = {
         {"SDL3.dll", "SDL_GetGamepadButton", false}, {"SDL3.dll", "SDL_GetGamepadAxis", false},
         {"SDL3.dll", "SDL_GetGamepadSensorData", false}, {"USER32.dll", "GetAsyncKeyState", false},
-        {"USER32.dll", "GetRawInputData", false}};
+        {"USER32.dll", "GetRawInputData", false}, {"vulkan-1.dll", "vkQueuePresentKHR", false}};
     const auto& dir = exe.nt.OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
     for (uint32_t d = dir.VirtualAddress; dir.VirtualAddress; d += sizeof(IMAGE_IMPORT_DESCRIPTOR)) {
         IMAGE_IMPORT_DESCRIPTOR imp;
@@ -571,9 +571,12 @@ int CheckExe(const wchar_t* exePath, const wchar_t* modDir, void (*out)(const ch
             for (auto& w : want) if (!_stricmp(dll, w.dll) && !strcmp(name, w.fn)) w.found = true;
         }
     }
-    for (auto& w : want)
-        if (w.found) say("OK", "imports %s!%s (input hooks)", w.dll, w.fn);
+    for (auto& w : want) {
+        bool present = !strcmp(w.fn, "vkQueuePresentKHR");
+        if (w.found) say("OK", "imports %s!%s (%s)", w.dll, w.fn, present ? "present hook" : "input hooks");
+        else if (present) say("WARN", "doesn't import %s!%s: the menu is drawn the old way (recorders like Medal won't show it)", w.dll, w.fn);
         else say("WARN", "doesn't import %s!%s: that input hook stays off (the menu still opens with Insert / Home)", w.dll, w.fn);
+    }
 
     std::wstring dirW = modDir;
     auto read = [&](const wchar_t* name) {

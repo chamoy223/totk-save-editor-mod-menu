@@ -75,6 +75,8 @@ sealed class SaveStore
         if (File.Exists(next)) File.Move(next, System.IO.Path.Combine(layer, "totk_mod_menu.dll"), overwrite: true);
         var psi = new ProcessStartInfo(System.IO.Path.Combine(game, "totk.exe")) { WorkingDirectory = game, UseShellExecute = false };
         psi.Environment["VK_ADD_LAYER_PATH"] = layer;
+        // Vulkan loaders older than 1.3.234 (late 2022, old GPU drivers) don't read VK_ADD_LAYER_PATH, only VK_LAYER_PATH.
+        psi.Environment["VK_LAYER_PATH"] = layer;
         psi.Environment["VK_INSTANCE_LAYERS"] = "VK_LAYER_TOTK_mod_menu";
         psi.Environment["VK_LOADER_LAYERS_ENABLE"] = "VK_LAYER_TOTK_mod_menu";
         var p = Process.Start(psi);
