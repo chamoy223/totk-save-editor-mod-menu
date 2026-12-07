@@ -73,9 +73,9 @@ static class Inventory
     // ---------- Adding ----------
     public static string? AddStack(SaveFile s, string p, string id, int count)
     {
-        if (Items(s, p)!.Any(x => x.Id == id)) return "Already in your inventory. Edit its amount instead.";
+        if (Items(s, p)!.Any(x => x.Id == id)) return I18n.T("Already in your inventory. Edit its amount instead.");
         int j = FirstEmpty(s, p);
-        if (j < 0) return "That pouch is full.";
+        if (j < 0) return I18n.T("That pouch is full.");
         s.SetS(NameKey(p), j, id);
         s.SetI(CountKey(p), j, Math.Clamp(count, 1, 999));
         return null;
@@ -92,9 +92,9 @@ static class Inventory
 
     public static string? AddArmor(SaveFile s, string id)
     {
-        if (Items(s, "Armor")!.Any(x => x.Id == id)) return "You already have this piece.";
+        if (Items(s, "Armor")!.Any(x => x.Id == id)) return I18n.T("You already have this piece.");
         int j = FirstEmpty(s, "Armor");
-        if (j < 0) return "The armor pouch is full.";
+        if (j < 0) return I18n.T("The armor pouch is full.");
         s.SetS(NameKey("Armor"), j, id);
         return null;
     }
@@ -108,7 +108,7 @@ static class Inventory
     }
 
     public static string FullMessage(SaveFile s, string p) =>
-        $"All {Capacity(s, p)} unlocked {Titles[p].ToLower()} slots are in use. Hestu can give you more.";
+        I18n.Tf("All {0} unlocked {1} slots are in use. Hestu can give you more.", Capacity(s, p), I18n.T(Titles[p]).ToLower());
 
     // ---------- Removing ----------
     // Removing slot i shifts every column of later slots up and fixes Pouch.<p>.EquipIndex. Unnamed size-matched
@@ -152,8 +152,8 @@ static class Inventory
         var worn = new HashSet<int>();
         foreach (var h in ArmorEquip.Where(h => s.Has(h)))
             for (int j = 0; j < s.Len(h); j++) worn.Add(s.GetI(h, j));
-        if (worn.Contains(i)) return "This piece looks like it's being worn. Take it off in-game and save, then remove it.";
-        if (last != i && worn.Contains(last)) return "Can't remove this one while you're wearing the last piece in the list. Take that piece off in-game and save, then try again.";
+        if (worn.Contains(i)) return I18n.T("This piece looks like it's being worn. Take it off in-game and save, then remove it.");
+        if (last != i && worn.Contains(last)) return I18n.T("Can't remove this one while you're wearing the last piece in the list. Take that piece off in-game and save, then try again.");
         if (last != i) s.SetS(k, i, s.GetS(k, last));
         s.SetS(k, last, "");
         return null;

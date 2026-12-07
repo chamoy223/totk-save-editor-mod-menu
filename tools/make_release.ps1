@@ -29,6 +29,7 @@ if (Test-Path $zip) { Remove-Item $zip -Force }
 $dirs = 'Mod Menu', 'TotK Save Editor', 'tools', 'tools\SaveEditorApp', 'tools\astcenc', 'tools\licenses'
 foreach ($d in $dirs) { New-Item -ItemType Directory -Force "$stage\$d" | Out-Null }
 foreach ($f in 'totk_mod_menu.dll', 'VK_LAYER_TOTK_mod_menu.json', 'check_update.exe') { Copy-Item "$game\Mod Menu\$f" "$stage\Mod Menu\" }
+if (Test-Path "$game\Mod Menu\lang") { Copy-Item "$game\Mod Menu\lang" "$stage\Mod Menu\" -Recurse -Force }
 Copy-Item "$editorOut\*" "$stage\TotK Save Editor\" -Recurse
 foreach ($f in 'prepare_data.ps1', 'dump.ps1', 'dump_text.ps1', 'build_catalog.ps1', 'build_fuse_parts.ps1', 'build_enemy_equipment.ps1',
                'build_grabbable_objects.ps1', 'build_shrine_positions.ps1', 'build_map_image.ps1', 'build_menu_data.ps1',

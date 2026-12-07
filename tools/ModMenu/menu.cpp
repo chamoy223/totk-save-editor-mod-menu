@@ -19,6 +19,7 @@
 
 #include "gamecall.h"
 #include "gamedata.h"
+#include "i18n.h"
 #include "input.h"
 #include "imgui.h"
 #include "imgui_internal.h"  // SetKeyOwner / owner-aware IsKeyDown for the map crosshair
@@ -124,6 +125,7 @@ struct MenuSettings {
     int accent = 0;           // kAccents
     int holdMs = 200;         // hold crouch this long to open / close (user: default 0.2 s, 2026-11-09)
     int page = 0;             // the menu opens on the page you left
+    std::string lang = "en";  // UI language code (Mod Menu\lang\<code>.ini)
 };
 static MenuSettings g_set;
 struct AccentChoice { const char* name; unsigned rgb, dim; };
@@ -139,8 +141,8 @@ static bool g_styleDirty;
 static void SaveSettings() {
     FILE* f = _wfopen((ModDir() + L"settings.ini").c_str(), L"w");
     if (!f) return;
-    fprintf(f, "size=%.2f\nwidth=%d\nside=%d\nopacity=%.2f\naccent=%d\nhold_ms=%d\npage=%d\n",
-            g_set.size, g_set.width, g_set.side, g_set.opacity, g_set.accent, g_set.holdMs, g_set.page);
+    fprintf(f, "size=%.2f\nwidth=%d\nside=%d\nopacity=%.2f\naccent=%d\nhold_ms=%d\npage=%d\nlang=%s\n",
+            g_set.size, g_set.width, g_set.side, g_set.opacity, g_set.accent, g_set.holdMs, g_set.page, g_set.lang.c_str());
     fclose(f);
 }
 
@@ -149,9 +151,15 @@ static void LoadSettings() {
     if (!f) return;
     char line[128];
     while (fgets(line, sizeof line, f)) {
-        char key[64];
-        float v;
-        if (sscanf(line, "%63[^=]=%f", key, &v) != 2) continue;
+        char* eq = strchr(line, '=');
+        if (!eq) continue;
+        *eq = '\0';
+        const char* key = line;
+        char* val = eq + 1;
+        size_t len = strlen(val);
+        while (len > 0 && (val[len - 1] == '\n' || val[len - 1] == '\r' || val[len - 1] == ' ' || val[len - 1] == '\t')) val[--len] = '\0';
+        if (!strcmp(key, "lang")) { if (*val) g_set.lang = val; continue; }
+        float v = strtof(val, nullptr);
         if (!strcmp(key, "size")) g_set.size = std::clamp(v, 0.75f, 1.5f);
         else if (!strcmp(key, "width")) g_set.width = std::clamp((int)v, 480, 1000);
         else if (!strcmp(key, "side")) g_set.side = (int)v ? 1 : 0;
@@ -182,15 +190,39 @@ static void ApplyStyle() {
     InputSetHoldMs(g_set.holdMs);
 }
 
+static void AddCjkFallback(ImGuiIO& io, float size, bool bold) {
+    static const char* kRegFonts[] = {
+        "C:\\Windows\\Fonts\\msyh.ttc", "C:\\Windows\\Fonts\\msyh.ttf",
+        "C:\\Windows\\Fonts\\YuGothR.ttc", "C:\\Windows\\Fonts\\malgun.ttf", "C:\\Windows\\Fonts\\simhei.ttf"
+    };
+    static const char* kBoldFonts[] = {
+        "C:\\Windows\\Fonts\\msyhbd.ttc", "C:\\Windows\\Fonts\\msyhbd.ttf",
+        "C:\\Windows\\Fonts\\YuGothB.ttc", "C:\\Windows\\Fonts\\malgunbd.ttf", "C:\\Windows\\Fonts\\simhei.ttf"
+    };
+    const char* const* list = bold ? kBoldFonts : kRegFonts;
+    ImFontConfig cfg;
+    cfg.MergeMode = true;
+    for (int i = 0; i < 5; i++) {
+        if (GetFileAttributesA(list[i]) != INVALID_FILE_ATTRIBUTES) {
+            io.Fonts->AddFontFromFileTTF(list[i], size, &cfg);
+            return;
+        }
+    }
+}
+
 void MenuSetupStyle(unsigned screenHeight) {
     ImGuiIO& io = ImGui::GetIO();
     float scale = screenHeight > 0 ? screenHeight / 1080.0f : 1.0f;
     if (scale < 0.75f) scale = 0.75f;
     g_screenScale = scale;
     LoadSettings();
+    I18nInit(ModDir(), g_set.lang);
     if (!io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\segoeui.ttf", 19.0f)) io.Fonts->AddFontDefault();
+    AddCjkFallback(io, 19.0f, false);
     g_fontBold = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\segoeuib.ttf", 19.0f);
+    if (g_fontBold) AddCjkFallback(io, 19.0f, true);
     g_fontTitle = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\segoeuib.ttf", 30.0f);
+    if (g_fontTitle) AddCjkFallback(io, 30.0f, true);
 
     ImGuiStyle& s = ImGui::GetStyle();
     s.WindowRounding = 14; s.ChildRounding = 10; s.FrameRounding = 8; s.PopupRounding = 10; s.TabRounding = 8; s.GrabRounding = 8;
@@ -229,9 +261,9 @@ static void Toast(float seconds) {
     ImVec2 p = ImGui::GetCursorScreenPos();
     ImGui::Indent(14 * ImGui::GetStyle().FontScaleMain);
     if (g_fontBold) ImGui::PushFont(g_fontBold);
-    ImGui::TextColored(kAccent, "TotK mod menu ready");
+    ImGui::TextColored(kAccent, "%s", T("TotK mod menu ready"));
     if (g_fontBold) ImGui::PopFont();
-    ImGui::TextColored(kMuted, "Hold crouch (left stick click) or press Insert to open it");
+    ImGui::TextColored(kMuted, "%s", T("Hold crouch (left stick click) or press Insert to open it"));
     ImGui::Unindent(14 * ImGui::GetStyle().FontScaleMain);
     AccentBar(p, ImGui::GetCursorScreenPos().y - p.y - ImGui::GetStyle().ItemSpacing.y);
     ImGui::End();
@@ -555,77 +587,77 @@ void MenuTick() {
 }
 
 static void StaminaPanel() {
-    Section("Stamina");
+    Section(T("Stamina"));
     float* s = GameData::Stamina();
-    if (!s) { ImGui::TextColored(kWarn, "Looking for Link's stamina (play for a moment)..."); return; }
+    if (!s) { ImGui::TextColored(kWarn, "%s", T("Looking for Link's stamina (play for a moment)...")); return; }
     float full = FullStamina();
-    ImGui::Text("Stamina");
+    ImGui::TextUnformatted(T("Stamina"));
     ImGui::SameLine();
-    ImGui::TextColored(kAccent, "%.0f%% of %.1f wheels", full > 0 ? *s / full * 100.0f : 0.0f, full / 1000.0f);
-    if (ImGui::Button("Refill##stamina")) *s = full;
+    ImGui::TextColored(kAccent, T("%.0f%% of %.1f wheels"), full > 0 ? *s / full * 100.0f : 0.0f, full / 1000.0f);
+    if (ImGui::Button(TId("Refill", "stamina").c_str())) *s = full;
     ImGui::SameLine();
-    ImGui::Checkbox("Infinite stamina", &g_infiniteStamina);
+    ImGui::Checkbox(TId("Infinite stamina", "inf_stamina").c_str(), &g_infiniteStamina);
 
     // Max stamina, in wheels; a stamina vessel adds a fifth of a wheel.
     float max = 0;
-    if (!GameData::GetFloat(kMaxStamina, max)) { ImGui::TextColored(kMuted, "Looking for max stamina..."); return; }
+    if (!GameData::GetFloat(kMaxStamina, max)) { ImGui::TextColored(kMuted, "%s", T("Looking for max stamina...")); return; }
     if (!g_holdMaxStamina) g_maxStamina = max;
     // An int slider of vessels: a float slider rounded to vessels never moved with the controller (each nav step,
     // range/100, was rounded straight back).
     int vessels = (int)std::lround(g_maxStamina / 200.0f);
-    char fmt[48];
-    snprintf(fmt, sizeof fmt, "%%d vessels (%.1f wheels)", vessels / 5.0f);
+    char fmt[64];
+    snprintf(fmt, sizeof fmt, T("%%d vessels (%.1f wheels)"), vessels / 5.0f);
     ImGui::SetNextItemWidth(220 * ImGui::GetStyle().FontScaleMain);
-    if (ImGui::SliderInt("Max stamina", &vessels, 1, 25, fmt)) {
+    if (ImGui::SliderInt(TId("Max stamina", "max_stamina").c_str(), &vessels, 1, 25, fmt)) {
         g_maxStamina = vessels * 200.0f;
         g_holdMaxStamina = true;
         GameData::SetFloat(kMaxStamina, g_maxStamina);
         if (*s > g_maxStamina) *s = g_maxStamina;
     }
     ImGui::SameLine();
-    if (ImGui::Button("Max (3)##maxstam")) {
+    if (ImGui::Button(TId("Max (3)", "maxstam").c_str())) {
         g_maxStamina = 3000.0f;
         g_holdMaxStamina = true;
         GameData::SetFloat(kMaxStamina, g_maxStamina);
         *s = g_maxStamina;
     }
-    if (g_maxStamina > 3000.0f) ImGui::TextColored(kWarn, "The game's own limit is 3 wheels; more is untested and may look odd.");
-    else ImGui::TextColored(kMuted, "Saved with your game. Each step is one stamina vessel.");
+    if (g_maxStamina > 3000.0f) ImGui::TextColored(kWarn, "%s", T("The game's own limit is 3 wheels; more is untested and may look odd."));
+    else ImGui::TextColored(kMuted, "%s", T("Saved with your game. Each step is one stamina vessel."));
 }
 
 static void TimePanel() {
-    Section("Time");
+    Section(T("Time"));
     float* s = GameData::WorldSpeed();
-    if (!s) { ImGui::TextColored(kWarn, "World speed not found (the game's layout may differ)."); return; }
-    ImGui::Text("World speed");
+    if (!s) { ImGui::TextColored(kWarn, "%s", T("World speed not found (the game's layout may differ).")); return; }
+    ImGui::TextUnformatted(T("World speed"));
     ImGui::SameLine();
-    ImGui::TextColored(g_timeOn ? kAccent : kMuted, "%.0f%%%s", *s * 100.0f, g_timeOn ? "" : " (normal)");
-    if (ImGui::Button(g_timeOn && g_timeScale <= kStopped ? "Resume time" : "Stop time")) {
+    ImGui::TextColored(g_timeOn ? kAccent : kMuted, "%.0f%%%s", *s * 100.0f, g_timeOn ? "" : T(" (normal)"));
+    if (ImGui::Button(g_timeOn && g_timeScale <= kStopped ? TId("Resume time", "time_toggle").c_str() : TId("Stop time", "time_toggle").c_str())) {
         if (g_timeOn && g_timeScale <= kStopped) { g_timeOn = false; s[0] = s[1] = 1.0f; }
         else { g_timeOn = true; g_timeScale = kStopped; }
     }
     ImGui::SameLine();
-    if (ImGui::Button("Slow-mo")) { g_timeOn = true; g_timeScale = 0.25f; }
+    if (ImGui::Button(TId("Slow-mo", "time_slowmo").c_str())) { g_timeOn = true; g_timeScale = 0.25f; }
     ImGui::SameLine();
-    if (ImGui::Button("Normal")) { g_timeOn = false; s[0] = s[1] = 1.0f; }
+    if (ImGui::Button(TId("Normal", "time_normal").c_str())) { g_timeOn = false; s[0] = s[1] = 1.0f; }
     float pct = g_timeScale * 100.0f;
     ImGui::SetNextItemWidth(220 * ImGui::GetStyle().FontScaleMain);
-    if (ImGui::SliderFloat("Speed", &pct, 1.0f, 300.0f, "%.0f%%")) { g_timeScale = pct / 100.0f; g_timeOn = true; }
-    ImGui::Checkbox("Link moves at normal speed", &g_linkFullSpeed);
+    if (ImGui::SliderFloat(TId("Speed", "time_speed").c_str(), &pct, 1.0f, 300.0f, "%.0f%%")) { g_timeScale = pct / 100.0f; g_timeOn = true; }
+    ImGui::Checkbox(TId("Link moves at normal speed", "link_full_speed").c_str(), &g_linkFullSpeed);
     if (g_linkFullSpeed) {
         int mode = g_linkStickMode ? 1 : 0;
         ImGui::SameLine();
-        ImGui::RadioButton("Natural", &mode, 0);
+        ImGui::RadioButton(TId("Natural", "link_spd_nat").c_str(), &mode, 0);
         ImGui::SameLine();
-        ImGui::RadioButton("Stick (turns instantly)", &mode, 1);
+        ImGui::RadioButton(TId("Stick (turns instantly)", "link_spd_stick").c_str(), &mode, 1);
         g_linkStickMode = mode == 1;
         ImGui::SetNextItemWidth(220 * ImGui::GetStyle().FontScaleMain);
-        if (g_linkStickMode) ImGui::SliderFloat("Link speed", &g_linkRunSpeed, 2.0f, 20.0f, "%.1f m/s");
-        else ImGui::SliderFloat("Boost", &g_linkBoost, 0.25f, 2.0f, "x%.2f (1 = tuned)");
+        if (g_linkStickMode) ImGui::SliderFloat(TId("Link speed", "time_link_speed").c_str(), &g_linkRunSpeed, 2.0f, 20.0f, T("%.1f m/s"));
+        else ImGui::SliderFloat(TId("Boost", "time_link_boost").c_str(), &g_linkBoost, 0.25f, 2.0f, T("x%.2f (1 = tuned)"));
     }
-    ImGui::TextColored(kMuted, !g_linkFullSpeed ? "Everything follows this clock, Link too, so a stop freezes the whole scene."
-                               : g_linkStickMode ? "Move with the left stick (sprint goes faster). His animations stay slow."
-                                                 : "Link's own movement is sped back up (tuned for stop and slow-mo). His animations stay slow.");
+    ImGui::TextColored(kMuted, "%s", !g_linkFullSpeed ? T("Everything follows this clock, Link too, so a stop freezes the whole scene.")
+                               : g_linkStickMode ? T("Move with the left stick (sprint goes faster). His animations stay slow.")
+                                                 : T("Link's own movement is sped back up (tuned for stop and slow-mo). His animations stay slow."));
 }
 
 // ---------- Physics ----------
@@ -705,60 +737,60 @@ static void SetGravity(float scale) {
 
 static void PhysicsPanel() {
     float sc = ImGui::GetStyle().FontScaleMain;
-    Section("Gravity");
+    Section(T("Gravity"));
     float* scale = GravityScale();
-    if (!scale) { ImGui::TextColored(kWarn, "Physics system not found yet (play for a moment)."); return; }
-    ImGui::Checkbox("Custom gravity", &g_gravityOn);
+    if (!scale) { ImGui::TextColored(kWarn, "%s", T("Physics system not found yet (play for a moment).")); return; }
+    ImGui::Checkbox(TId("Custom gravity", "custom_gravity").c_str(), &g_gravityOn);
     ImGui::SameLine();
-    ImGui::TextColored(kAccent, "now x%.2f%s", *scale, g_gravityOn ? "" : " (the game's)");
+    ImGui::TextColored(kAccent, T("now x%.2f%s"), *scale, g_gravityOn ? "" : T(" (the game's)"));
 
     static const struct { const char* name; float scale; } presets[] = {
         {"Zero-G", 0.0f}, {"Moon", 0.10f}, {"Low", 0.25f}, {"Normal", 1.0f}, {"Heavy", 2.0f}, {"Crushing", 4.0f},
         {"Upside down", -1.0f}};
     for (auto& p : presets) {
-        if (ImGui::Button(p.name)) SetGravity(p.scale);
+        if (ImGui::Button(TId(p.name, p.name).c_str())) SetGravity(p.scale);
         ImGui::SameLine();
     }
     ImGui::NewLine();
     ImGui::SetNextItemWidth(260 * sc);
-    if (ImGui::SliderFloat("Strength", &g_gravityScale, -2.0f, 5.0f, "x%.2f")) SetGravity(g_gravityScale);
+    if (ImGui::SliderFloat(TId("Strength", "grav_strength").c_str(), &g_gravityScale, -2.0f, 5.0f, "x%.2f")) SetGravity(g_gravityScale);
     ImGui::PushStyleColor(ImGuiCol_Text, kMuted);
-    ImGui::TextWrapped("A preset or the slider turns custom gravity on. Turn it off to give gravity back to the game (its "
-                       "own low-gravity spots only work then).");
+    ImGui::TextWrapped("%s", T("A preset or the slider turns custom gravity on. Turn it off to give gravity back to the game (its "
+                       "own low-gravity spots only work then)."));
     ImGui::PopStyleColor();
 }
 
 // Values are quarter hearts in the game; the panel shows hearts.
 static void HeartsPanel() {
-    Section("Hearts");
+    Section(T("Hearts"));
     int32_t *life = GameData::PlayerInt(kLife), *max = GameData::PlayerInt(kMaxLife), *extra = GameData::PlayerInt(kExtraLife);
-    if (!life || !max) { ImGui::TextColored(kWarn, "Looking for Link's stats (load a save and play for a moment)..."); return; }
-    ImGui::Text("Health");
+    if (!life || !max) { ImGui::TextColored(kWarn, "%s", T("Looking for Link's stats (load a save and play for a moment)...")); return; }
+    ImGui::TextUnformatted(T("Health"));
     ImGui::SameLine();
-    ImGui::TextColored(kAccent, "%.2f / %d hearts", *life / 4.0f, *max / 4);
-    if (extra && *extra > 0) { ImGui::SameLine(); ImGui::TextColored(kWarn, "+%.2f yellow", *extra / 4.0f); }
-    if (ImGui::Button("Refill")) *life = *max;
+    ImGui::TextColored(kAccent, T("%.2f / %d hearts"), *life / 4.0f, *max / 4);
+    if (extra && *extra > 0) { ImGui::SameLine(); ImGui::TextColored(kWarn, T("+%.2f yellow"), *extra / 4.0f); }
+    if (ImGui::Button(TId("Refill", "hearts_refill").c_str())) *life = *max;
     ImGui::SameLine();
-    ImGui::Checkbox("Infinite health", &g_infiniteHealth);
+    ImGui::Checkbox(TId("Infinite health", "inf_health").c_str(), &g_infiniteHealth);
     ImGui::SameLine();
-    ImGui::Checkbox("God mode (no damage)", &g_godMode);
+    ImGui::Checkbox(TId("God mode (no damage)", "god_mode").c_str(), &g_godMode);
 
     int hearts = *max / 4;
     ImGui::SetNextItemWidth(220 * ImGui::GetStyle().FontScaleMain);
-    if (ImGui::SliderInt("Heart containers", &hearts, 1, 40)) { *max = hearts * 4; if (*life > *max) *life = *max; }
+    if (ImGui::SliderInt(TId("Heart containers", "heart_containers").c_str(), &hearts, 1, 40)) { *max = hearts * 4; if (*life > *max) *life = *max; }
     if (extra) {
         int yellow = *extra / 4;
         ImGui::SetNextItemWidth(220 * ImGui::GetStyle().FontScaleMain);
-        if (ImGui::SliderInt("Yellow hearts", &yellow, 0, 30)) *extra = yellow * 4;
+        if (ImGui::SliderInt(TId("Yellow hearts", "yellow_hearts").c_str(), &yellow, 0, 30)) *extra = yellow * 4;
     }
-    ImGui::TextColored(kMuted, "Heart containers are saved with your game. Yellow hearts wear off when you take damage.");
+    ImGui::TextColored(kMuted, "%s", T("Heart containers are saved with your game. Yellow hearts wear off when you take damage."));
 }
 
 static void RupeesPanel() {
-    Section("Rupees");
+    Section(T("Rupees"));
     int32_t* r = GameData::Int(kRupees);
-    if (!r) { ImGui::TextColored(kWarn, "Waiting for the game's data (load a save)..."); return; }
-    ImGui::Text("You have");
+    if (!r) { ImGui::TextColored(kWarn, "%s", T("Waiting for the game's data (load a save)...")); return; }
+    ImGui::TextUnformatted(T("You have"));
     ImGui::SameLine();
     ImGui::TextColored(kAccent, "%d", *r);
     if (g_rupeeInput < 0) g_rupeeInput = *r;
@@ -767,12 +799,12 @@ static void RupeesPanel() {
     if (g_rupeeInput < 0) g_rupeeInput = 0;
     if (g_rupeeInput > kMaxRupees) g_rupeeInput = kMaxRupees;
     ImGui::SameLine();
-    if (ImGui::Button("Set")) { GameData::SetInt(kRupees, g_rupeeInput); g_lockedRupees = g_rupeeInput; }
+    if (ImGui::Button(TId("Set", "rupees_set").c_str())) { GameData::SetInt(kRupees, g_rupeeInput); g_lockedRupees = g_rupeeInput; }
     ImGui::SameLine();
     if (ImGui::Button("+1,000")) { GameData::SetInt(kRupees, *r + 1000 > kMaxRupees ? kMaxRupees : *r + 1000); g_rupeeInput = *r; g_lockedRupees = *r; }
     ImGui::SameLine();
-    if (ImGui::Button("Max")) { GameData::SetInt(kRupees, kMaxRupees); g_rupeeInput = *r; g_lockedRupees = *r; }
-    if (ImGui::Checkbox("Lock (spending doesn't lower it)", &g_lockRupees) && g_lockRupees) g_lockedRupees = *r;
+    if (ImGui::Button(TId("Max", "rupees_max").c_str())) { GameData::SetInt(kRupees, kMaxRupees); g_rupeeInput = *r; g_lockedRupees = *r; }
+    if (ImGui::Checkbox(TId("Lock (spending doesn't lower it)", "rupees_lock").c_str(), &g_lockRupees) && g_lockRupees) g_lockedRupees = *r;
 }
 
 // English name and full durability (0 = unknown) of a Weapon_* actor; the name is its ID without the prefix if unknown.
@@ -808,11 +840,11 @@ static int RepairPouches() {
 
 static void InventoryTable(const char* category, const char* title) {
     std::vector<GameData::PouchItem> items;
-    if (!GameData::PouchGear(category, items)) { ImGui::TextColored(kWarn, "%s: looking for your inventory...", title); return; }
-    ImGui::TextColored(kMuted, "%s (%d)", title, (int)items.size());
+    if (!GameData::PouchGear(category, items)) { ImGui::TextColored(kWarn, T("%s: looking for your inventory..."), T(title)); return; }
+    ImGui::TextColored(kMuted, "%s (%d)", T(title), (int)items.size());
     if (items.empty() || !ImGui::BeginTable(category, 3, ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp)) return;
-    ImGui::TableSetupColumn("Item", ImGuiTableColumnFlags_WidthStretch, 3.0f);
-    ImGui::TableSetupColumn("Durability", ImGuiTableColumnFlags_WidthStretch, 1.5f);
+    ImGui::TableSetupColumn(T("Item"), ImGuiTableColumnFlags_WidthStretch, 3.0f);
+    ImGui::TableSetupColumn(T("Durability"), ImGuiTableColumnFlags_WidthStretch, 1.5f);
     ImGui::TableSetupColumn("##repair", ImGuiTableColumnFlags_WidthStretch, 1.0f);
     for (const GameData::PouchItem& it : items) {
         GearInfo info = GearLookup(it.name);
@@ -823,7 +855,7 @@ static void InventoryTable(const char* category, const char* title) {
         if (info.maxLife > 0) ImGui::TextColored(it.value < info.maxLife ? kWarn : kAccent, "%d / %d", it.value, info.maxLife);
         else ImGui::Text("%d", it.value);
         ImGui::TableNextColumn();
-        if (info.maxLife > 0 && it.value < info.maxLife && ImGui::SmallButton("Repair")) {
+        if (info.maxLife > 0 && it.value < info.maxLife && ImGui::SmallButton(TId("Repair", "repair_item").c_str())) {
             GameData::SetPouchLife(category, it.slot, info.maxLife);
             // An equipped item's durability lives on its loaded copy, which the game copies back into this list, so
             // repair loaded copies of the same item too (which one is the equipped slot isn't known).
@@ -836,34 +868,34 @@ static void InventoryTable(const char* category, const char* title) {
 }
 
 static void GearPanel() {
-    Section("Weapons, bows and shields");
+    Section(T("Weapons, bows and shields"));
     std::vector<GameData::Gear> gear = GameData::GearList();
-    ImGui::Checkbox("Unbreakable (durability and fuses never wear down)", &g_unbreakable);
-    if (ImGui::Button("Repair all now")) {
+    ImGui::Checkbox(TId("Unbreakable (durability and fuses never wear down)", "unbreakable").c_str(), &g_unbreakable);
+    if (ImGui::Button(TId("Repair all now", "repair_all").c_str())) {
         RepairPouches();
         for (const GameData::Gear& g : gear) if (g.life < g.maxLife) GameData::SetGearLife(g, g.maxLife, g.extraLife);
     }
     for (auto& p : kGearPouches) { ImGui::Spacing(); InventoryTable(p[0], p[1]); }
 
     ImGui::Spacing();
-    if (!ImGui::CollapsingHeader("Loaded in the world right now")) return;
-    if (gear.empty()) { ImGui::TextColored(kWarn, "Looking for gear (equip a weapon and play for a moment)..."); return; }
+    if (!ImGui::CollapsingHeader(TId("Loaded in the world right now", "loaded_gear").c_str())) return;
+    if (gear.empty()) { ImGui::TextColored(kWarn, "%s", T("Looking for gear (equip a weapon and play for a moment)...")); return; }
     ImGui::PushStyleColor(ImGuiCol_Text, kMuted);
-    ImGui::TextWrapped("Every copy the game has loaded: what you have equipped (it can appear twice, e.g. once for the "
+    ImGui::TextWrapped("%s", T("Every copy the game has loaded: what you have equipped (it can appear twice, e.g. once for the "
                        "inventory screen's preview of Link), plus weapons nearby or held by enemies. Fuse durability is how "
-                       "long a fused part lasts (it wears down before the weapon), not its attack.");
+                       "long a fused part lasts (it wears down before the weapon), not its attack."));
     ImGui::PopStyleColor();
     std::sort(gear.begin(), gear.end(), [](const GameData::Gear& a, const GameData::Gear& b) { return strcmp(GearName(a.name), GearName(b.name)) < 0; });
     if (ImGui::BeginTable("gear", 3, ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp)) {
-        ImGui::TableSetupColumn("Item");
-        ImGui::TableSetupColumn("Durability");
-        ImGui::TableSetupColumn("Fuse durability");
+        ImGui::TableSetupColumn(T("Item"));
+        ImGui::TableSetupColumn(T("Durability"));
+        ImGui::TableSetupColumn(T("Fuse durability"));
         ImGui::TableHeadersRow();
         for (const GameData::Gear& g : gear) {
             ImGui::TableNextRow();
             ImGui::TableNextColumn(); ImGui::TextUnformatted(GearName(g.name));
             ImGui::TableNextColumn(); ImGui::TextColored(g.life < g.maxLife ? kWarn : kAccent, "%d / %d", g.life, g.maxLife);
-            ImGui::TableNextColumn(); if (g.extraLife > 0) ImGui::Text("%d hits", g.extraLife); else ImGui::TextColored(kMuted, "-");
+            ImGui::TableNextColumn(); if (g.extraLife > 0) ImGui::Text(T("%d hits"), g.extraLife); else ImGui::TextColored(kMuted, "-");
         }
         ImGui::EndTable();
     }
@@ -1254,23 +1286,23 @@ static void SetCells(int cells, float cur, float oldMax) {
 }
 
 static void BatteryPanel() {
-    Section("Zonai battery");
+    Section(T("Zonai battery"));
     float max = 0;
     float* bat = GameData::Battery();
     if (!bat || !GameData::GetFloat(kMaxEnergy, max)) {
-        ImGui::TextColored(kMuted, "Looking for the battery (play for a moment)...");
+        ImGui::TextColored(kMuted, "%s", T("Looking for the battery (play for a moment)..."));
         return;
     }
     float cur = *bat;
-    ImGui::Text("Battery");
+    ImGui::TextUnformatted(T("Battery"));
     ImGui::SameLine();
-    ImGui::TextColored(kAccent, "%.1f of %.0f cells", cur / kEnergyPerCell, max / kEnergyPerCell);
-    if (ImGui::Button("Refill##battery")) SetCharge(max);
+    ImGui::TextColored(kAccent, T("%.1f of %.0f cells"), cur / kEnergyPerCell, max / kEnergyPerCell);
+    if (ImGui::Button(TId("Refill", "battery").c_str())) SetCharge(max);
     ImGui::SameLine();
-    ImGui::Checkbox("Infinite battery", &g_infiniteBattery);
+    ImGui::Checkbox(TId("Infinite battery", "inf_battery").c_str(), &g_infiniteBattery);
     int cells = std::max(1, (int)std::lround(max / kEnergyPerCell));
     ImGui::SetNextItemWidth(220 * ImGui::GetStyle().FontScaleMain);
-    if (ImGui::SliderInt("Battery cells", &cells, 1, 48, "%d cells")) SetCells(cells, cur, max);
+    if (ImGui::SliderInt(TId("Battery cells", "battery_cells").c_str(), &cells, 1, 48, T("%d cells"))) SetCells(cells, cur, max);
     ImGui::SameLine();
     if (ImGui::Button("-##cells") && cells > 1) SetCells(cells - 1, cur, max);
     ImGui::SameLine();
@@ -1310,70 +1342,70 @@ static void TickUltrahand() {
 }
 
 static void UltrahandPanel() {
-    Section("Ultrahand");
-    ImGui::Checkbox("Infinite Ultrahand range", &g_uhInfinite);
-    if (g_uhInfinite && !GameData::UltrahandParams()) { ImGui::SameLine(); ImGui::TextColored(kMuted, "looking..."); }
+    Section(T("Ultrahand"));
+    ImGui::Checkbox(TId("Infinite Ultrahand range", "uh_infinite").c_str(), &g_uhInfinite);
+    if (g_uhInfinite && !GameData::UltrahandParams()) { ImGui::SameLine(); ImGui::TextColored(kMuted, "%s", T("looking...")); }
 }
 
 // The Movement page (2026-11-08: its own tab, split into Speed, Jumping and Fly).
 static void MovementPanel() {
-    Section("Speed");
+    Section(T("Speed"));
     ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x * 0.55f);
-    ImGui::SliderFloat("Link speed", &g_linkSpeedMult, 0.5f, 5.0f, "%.2fx");
+    ImGui::SliderFloat(TId("Link speed", "mov_link_speed").c_str(), &g_linkSpeedMult, 0.5f, 5.0f, "%.2fx");
     ImGui::SameLine();
-    if (ImGui::Button("Normal##linkspeed")) g_linkSpeedMult = 1.0f;
+    if (ImGui::Button(TId("Normal", "linkspeed").c_str())) g_linkSpeedMult = 1.0f;
     ImGui::SameLine();
     if (ImGui::Button("2x##linkspeed")) g_linkSpeedMult = 2.0f;
     ImGui::SameLine();
     if (ImGui::Button("3x##linkspeed")) g_linkSpeedMult = 3.0f;
     ImGui::PushStyleColor(ImGuiCol_Text, kMuted);
-    ImGui::TextWrapped("Speeds up how far Link moves each frame (running, climbing, swimming, gliding). His animations "
-                       "stay at their normal pace; slopes are followed.");
+    ImGui::TextWrapped("%s", T("Speeds up how far Link moves each frame (running, climbing, swimming, gliding). His animations "
+                       "stay at their normal pace; slopes are followed."));
     ImGui::PopStyleColor();
 
-    Section("Jumping");
+    Section(T("Jumping"));
     ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x * 0.55f);
-    ImGui::SliderFloat("Jump height", &g_jumpMult, 1.0f, 10.0f, "%.1fx");
+    ImGui::SliderFloat(TId("Jump height", "jump_height").c_str(), &g_jumpMult, 1.0f, 10.0f, "%.1fx");
     ImGui::SameLine();
-    if (ImGui::Button("Normal##jump")) g_jumpMult = 1.0f;
+    if (ImGui::Button(TId("Normal", "jump").c_str())) g_jumpMult = 1.0f;
     ImGui::SameLine();
     if (ImGui::Button("3x##jump")) g_jumpMult = 3.0f;
     ImGui::SameLine();
     if (ImGui::Button("6x##jump")) g_jumpMult = 6.0f;
-    ImGui::Checkbox("Moon jump (jump again in the air)", &g_moonJump);
+    ImGui::Checkbox(TId("Moon jump (jump again in the air)", "moon_jump").c_str(), &g_moonJump);
     if (g_moonJump) {
         ImGui::SameLine();
         ImGui::SetNextItemWidth(180 * ImGui::GetStyle().FontScaleMain);
-        ImGui::SliderFloat("Air jump", &g_moonPower, 5.0f, 40.0f, "%.0f m/s");
+        ImGui::SliderFloat(TId("Air jump", "air_jump").c_str(), &g_moonPower, 5.0f, 40.0f, T("%.0f m/s"));
     }
     ImGui::PushStyleColor(ImGuiCol_Text, kMuted);
-    ImGui::TextWrapped("Moon jump: tap jump in the air to jump again; hold it to open the paraglider. High jumps can "
-                       "hurt on landing (God mode stops that).");
+    ImGui::TextWrapped("%s", T("Moon jump: tap jump in the air to jump again; hold it to open the paraglider. High jumps can "
+                       "hurt on landing (God mode stops that)."));
     ImGui::PopStyleColor();
 
-    Section("Fly");
-    ImGui::Checkbox("Fly", &g_fly);
+    Section(T("Fly"));
+    ImGui::Checkbox(TId("Fly", "fly_toggle").c_str(), &g_fly);
     ImGui::SameLine();
-    ImGui::Checkbox("Noclip (through walls)", &g_noclip);
+    ImGui::Checkbox(TId("Noclip (through walls)", "noclip").c_str(), &g_noclip);
     ImGui::SameLine();
     ImGui::SetNextItemWidth(180 * ImGui::GetStyle().FontScaleMain);
-    ImGui::SliderFloat("Fly speed", &g_flySpeed, 5.0f, 150.0f, "%.0f m/s", ImGuiSliderFlags_Logarithmic);
-    if (g_fly && !g_flyOn) ImGui::TextColored(kWarn, "Taking off... (play for a moment if it doesn't)");
-    ImGui::Checkbox("Carpet bomb", &g_carpetBomb);
+    ImGui::SliderFloat(TId("Fly speed", "fly_speed").c_str(), &g_flySpeed, 5.0f, 150.0f, T("%.0f m/s"), ImGuiSliderFlags_Logarithmic);
+    if (g_fly && !g_flyOn) ImGui::TextColored(kWarn, "%s", T("Taking off... (play for a moment if it doesn't)"));
+    ImGui::Checkbox(TId("Carpet bomb", "carpet_bomb").c_str(), &g_carpetBomb);
     if (g_carpetBomb) {
         ImGui::SameLine();
         ImGui::SetNextItemWidth(180 * ImGui::GetStyle().FontScaleMain);
-        ImGui::SliderInt("Bombs per drop", &g_bombsPerDrop, 1, 10);
+        ImGui::SliderInt(TId("Bombs per drop", "bombs_per_drop").c_str(), &g_bombsPerDrop, 1, 10);
         ImGui::SameLine();
         ImGui::SetNextItemWidth(180 * ImGui::GetStyle().FontScaleMain);
-        ImGui::SliderFloat("Drop below", &g_bombDropBelow, 3.0f, 40.0f, "%.0f m");
+        ImGui::SliderFloat(TId("Drop below", "drop_below").c_str(), &g_bombDropBelow, 3.0f, 40.0f, T("%.0f m"));
     }
     ImGui::PushStyleColor(ImGuiCol_Text, kMuted);
-    ImGui::TextWrapped("Fly: left stick / WASD moves where the camera looks, right trigger / Space rises, left trigger / "
+    ImGui::TextWrapped("%s", T("Fly: left stick / WASD moves where the camera looks, right trigger / Space rises, left trigger / "
                        "Ctrl sinks, the sprint button / Shift goes 3x faster. His other controls are off while flying. "
                        "With Carpet bomb ticked, attack (or left click) drops Bomb Flowers below him that go off where they "
                        "land; hold it to keep dropping. "
-                       "Noclip passes through walls and the ground. Untick Fly to land.");
+                       "Noclip passes through walls and the ground. Untick Fly to land."));
     ImGui::PopStyleColor();
 }
 
@@ -2257,15 +2289,15 @@ static void RagdollLaunch() {
 
 static void RagdollRow() {
     GameData::LinkProc();  // warms the lookup while the menu is open
-    if (ImGui::Button(g_ragdollUntil ? "Get up" : "Ragdoll")) { if (g_ragdollUntil) StopRagdoll(); else StartRagdoll(); }
+    if (ImGui::Button(g_ragdollUntil ? TId("Get up", "ragdoll_btn").c_str() : TId("Ragdoll", "ragdoll_btn").c_str())) { if (g_ragdollUntil) StopRagdoll(); else StartRagdoll(); }
     if (g_ragdollStatus[0]) {
         ImGui::SameLine();
-        ImGui::TextColored(kAccent, "%s", g_ragdollStatus);
+        ImGui::TextColored(kAccent, "%s", T(g_ragdollStatus));
     }
-    ImGui::TextDisabled(g_ragdollUntil ? "Press jump (or any face button) while he's falling to glide, or once he has landed and stopped."
-                                       : "He stays limp until he's falling or has landed and you press a button.");
-    ImGui::Checkbox("Whistle button ragdolls Link", &g_ragdollWhistle);
-    if (g_ragdollWhistle) ImGui::TextDisabled("D-pad Down: go limp, press again to get up.");
+    ImGui::TextDisabled("%s", g_ragdollUntil ? T("Press jump (or any face button) while he's falling to glide, or once he has landed and stopped.")
+                                       : T("He stays limp until he's falling or has landed and you press a button."));
+    ImGui::Checkbox(TId("Whistle button ragdolls Link", "ragdoll_whistle").c_str(), &g_ragdollWhistle);
+    if (g_ragdollWhistle) ImGui::TextDisabled("%s", T("D-pad Down: go limp, press again to get up."));
 }
 
 static const char* SpotPlaceName(float x, float y, float z);  // travel section: nearest named place
@@ -2284,43 +2316,43 @@ static void SaveSpotHere(const float pos[3], const char* name) {
 
 static void TeleportPanel() {
     if (!g_spotsLoaded) LoadSpots();
-    Section("Teleport");
+    Section(T("Teleport"));
     float pos[3];
     bool havePos = GameData::LinkPos(pos);
     uint64_t bodies[8];
     bool ready = havePos && GameData::LinkBodies(bodies, 8) > 0;
-    if (!ready) { ImGui::TextColored(kWarn, "Looking for Link (play for a moment)..."); return; }
-    ImGui::TextColored(kMuted, "You're at %.0f, %.0f, %.0f.", pos[0], pos[1], pos[2]);
-    if (ImGui::Button("Up 30 m")) TeleportTo(pos[0], pos[1] + 30.0f, pos[2]);
+    if (!ready) { ImGui::TextColored(kWarn, "%s", T("Looking for Link (play for a moment)...")); return; }
+    ImGui::TextColored(kMuted, T("You're at %.0f, %.0f, %.0f."), pos[0], pos[1], pos[2]);
+    if (ImGui::Button(TId("Up 30 m", "tp_up30").c_str())) TeleportTo(pos[0], pos[1] + 30.0f, pos[2]);
     ImGui::SameLine();
-    if (ImGui::Button("Up 300 m")) TeleportTo(pos[0], pos[1] + 300.0f, pos[2]);
+    if (ImGui::Button(TId("Up 300 m", "tp_up300").c_str())) TeleportTo(pos[0], pos[1] + 300.0f, pos[2]);
     ImGui::SameLine();
-    if (ImGui::Button("Save this spot")) SaveSpotHere(pos, nullptr);
+    if (ImGui::Button(TId("Save this spot", "tp_save_spot").c_str())) SaveSpotHere(pos, nullptr);
     ImGui::SameLine();
-    ImGui::TextColored(kMuted, "(%d saved, see the Saved spots tab below)", (int)g_spots.size());
-    if (g_tpStatus[0]) ImGui::TextColored(kAccent, "%s", g_tpStatus);
+    ImGui::TextColored(kMuted, T("(%d saved, see the Saved spots tab below)"), (int)g_spots.size());
+    if (g_tpStatus[0]) ImGui::TextColored(kAccent, "%s", T(g_tpStatus));
 }
 
 // Physics page: Launch Link! = ragdoll + a random upward arc (RagdollLaunch), and the plain Ragdoll button.
 static void LaunchPanel() {
-    Section("Launch and ragdoll");
+    Section(T("Launch and ragdoll"));
     if (!GameData::LinkPlayerComponent()) {
         GameData::LinkProc();  // starts the lookup
-        ImGui::TextColored(kWarn, "Looking for Link (play for a moment)...");
+        ImGui::TextColored(kWarn, "%s", T("Looking for Link (play for a moment)..."));
         return;
     }
-    if (ImGui::Button("Launch Link!")) RagdollLaunch();
+    if (ImGui::Button(TId("Launch Link!", "launch_link").c_str())) RagdollLaunch();
     ImGui::SameLine();
     ImGui::SetNextItemWidth(160 * ImGui::GetStyle().FontScaleMain);
-    ImGui::SliderFloat("Power", &g_rdPower, 5.0f, 300.0f, "%.0f m/s", ImGuiSliderFlags_Logarithmic);
+    ImGui::SliderFloat(TId("Power", "launch_power").c_str(), &g_rdPower, 5.0f, 300.0f, T("%.0f m/s"), ImGuiSliderFlags_Logarithmic);
     if (g_launchStatus[0]) {
         ImGui::SameLine();
-        ImGui::TextColored(kAccent, "%s", g_launchStatus);
+        ImGui::TextColored(kAccent, "%s", T(g_launchStatus));
     }
     RagdollRow();
     ImGui::PushStyleColor(ImGuiCol_Text, kMuted);
-    ImGui::TextWrapped("Launch: Link goes limp for half a second, then flies off in a random direction; he can't be hurt "
-                       "until shortly after he lands. Press jump mid-air to take over and open the paraglider.");
+    ImGui::TextWrapped("%s", T("Launch: Link goes limp for half a second, then flies off in a random direction; he can't be hurt "
+                       "until shortly after he lands. Press jump mid-air to take over and open the paraglider."));
     ImGui::PopStyleColor();
 }
 
@@ -2494,22 +2526,22 @@ static void TickRecall() {
 }
 
 static void RecallPanel() {
-    Section("Recall on Link");
-    ImGui::Checkbox("Recall works on Link", &g_rwHotkey);
+    Section(T("Recall on Link"));
+    ImGui::Checkbox(TId("Recall works on Link", "recall_hotkey").c_str(), &g_rwHotkey);
     ImGui::SetNextItemWidth(160 * ImGui::GetStyle().FontScaleMain);
-    ImGui::SliderFloat("Rewind up to", &g_rwSeconds, 1.0f, 30.0f, "%.0f s");
+    ImGui::SliderFloat(TId("Rewind up to", "rw_seconds").c_str(), &g_rwSeconds, 1.0f, 30.0f, T("%.0f s"));
     ImGui::SameLine();
     ImGui::SetNextItemWidth(140 * ImGui::GetStyle().FontScaleMain);
-    ImGui::SliderFloat("Rewind speed", &g_rwSpeed, 0.5f, 4.0f, "%.1fx");
-    if (ImGui::Button(g_rwActive ? "Stop rewinding" : "Rewind Link now")) {
+    ImGui::SliderFloat(TId("Rewind speed", "rw_speed").c_str(), &g_rwSpeed, 0.5f, 4.0f, "%.1fx");
+    if (ImGui::Button(g_rwActive ? TId("Stop rewinding", "rw_btn").c_str() : TId("Rewind Link now", "rw_btn").c_str())) {
         if (g_rwActive) StopRewind(); else StartRewind("menu button");
     }
     ImGui::SameLine();
-    ImGui::TextColored(kMuted, "%.1f s of movement recorded", g_rwCount * kRwStep);
-    if (g_rwStatus[0]) ImGui::TextColored(kAccent, "%s", g_rwStatus);
+    ImGui::TextColored(kMuted, T("%.1f s of movement recorded"), g_rwCount * kRwStep);
+    if (g_rwStatus[0]) ImGui::TextColored(kAccent, "%s", T(g_rwStatus));
     ImGui::PushStyleColor(ImGuiCol_Text, kMuted);
-    ImGui::TextWrapped("With Recall selected, open its aim, point at nothing and press A: Link runs his path backwards "
-                       "(only time he was moving counts). Press any face button to stop early; press again to go further back.");
+    ImGui::TextWrapped("%s", T("With Recall selected, open its aim, point at nothing and press A: Link runs his path backwards "
+                       "(only time he was moving counts). Press any face button to stop early; press again to go further back."));
     ImGui::PopStyleColor();
 }
 
@@ -2703,29 +2735,29 @@ static void SavedSpotsPanel() {
     float pos[3];
     bool havePos = GameData::LinkPos(pos);
     ImGui::SetNextItemWidth(220 * sc);
-    ImGui::InputTextWithHint("##newspot", havePos ? SpotPlaceName(pos[0], pos[1], pos[2]) : "Name (optional)", newName, sizeof newName);
+    ImGui::InputTextWithHint("##newspot", havePos ? SpotPlaceName(pos[0], pos[1], pos[2]) : T("Name (optional)"), newName, sizeof newName);
     ImGui::SameLine();
     ImGui::BeginDisabled(!havePos);
-    if (ImGui::Button("Save this spot##saved")) { SaveSpotHere(pos, newName); newName[0] = 0; }
+    if (ImGui::Button(TId("Save this spot", "saved_spot_btn").c_str())) { SaveSpotHere(pos, newName); newName[0] = 0; }
     ImGui::EndDisabled();
-    if (g_tpStatus[0]) ImGui::TextColored(kAccent, "%s", g_tpStatus);
-    if (g_spots.empty()) { ImGui::TextColored(kMuted, "No saved spots yet. Stand somewhere and press Save this spot."); return; }
+    if (g_tpStatus[0]) ImGui::TextColored(kAccent, "%s", T(g_tpStatus));
+    if (g_spots.empty()) { ImGui::TextColored(kMuted, "%s", T("No saved spots yet. Stand somewhere and press Save this spot.")); return; }
 
     int remove = -1, moveUp = -1;
     ImGui::BeginChild("spots", ImVec2(0, std::max(160 * sc, ImGui::GetContentRegionAvail().y)), ImGuiChildFlags_Borders);
     for (int i = 0; i < (int)g_spots.size(); i++) {
         Spot& s = g_spots[i];
         ImGui::PushID(i);
-        if (ImGui::Button("Go")) TeleportTo(s.x, s.y + 0.5f, s.z);  // a little above, so Link doesn't start in the ground
+        if (ImGui::Button(TId("Go", "spot_go").c_str())) TeleportTo(s.x, s.y + 0.5f, s.z);  // a little above, so Link doesn't start in the ground
         ImGui::SameLine();
         if (editing == i) {
             ImGui::SetNextItemWidth(220 * sc);
             if (focusEdit) { ImGui::SetKeyboardFocusHere(); focusEdit = false; }
             bool done = ImGui::InputText("##name", editBuf, sizeof editBuf, ImGuiInputTextFlags_EnterReturnsTrue);
             ImGui::SameLine();
-            done |= ImGui::SmallButton("OK");
+            done |= ImGui::SmallButton(TId("OK", "spot_ok").c_str());
             ImGui::SameLine();
-            if (ImGui::SmallButton("Cancel")) editing = -1;
+            if (ImGui::SmallButton(TId("Cancel", "spot_cancel").c_str())) editing = -1;
             else if (done) {
                 if (editBuf[0]) { s.name = editBuf; SaveSpots(); }
                 editing = -1;
@@ -2733,17 +2765,17 @@ static void SavedSpotsPanel() {
         } else {
             ImGui::TextColored(kAccent, "%s", s.name.c_str());
             ImGui::SameLine();
-            if (ImGui::SmallButton("Rename")) {
+            if (ImGui::SmallButton(TId("Rename", "spot_rename").c_str())) {
                 editing = i;
                 focusEdit = true;
                 snprintf(editBuf, sizeof editBuf, "%s", s.name.c_str());
             }
             ImGui::SameLine();
             ImGui::BeginDisabled(i == 0);
-            if (ImGui::SmallButton("Up")) moveUp = i;
+            if (ImGui::SmallButton(TId("Up", "spot_up").c_str())) moveUp = i;
             ImGui::EndDisabled();
             ImGui::SameLine();
-            if (ImGui::SmallButton("Delete")) remove = i;
+            if (ImGui::SmallButton(TId("Delete", "spot_del").c_str())) remove = i;
         }
         SpotWhere(s);
         ImGui::Separator();
@@ -2889,22 +2921,22 @@ static void TravelPanel() {
     static int tab = 0;  // 0 surface shrines, 1 sky shrines, 2 lightroots, 3 towers, 4 saved spots
     static bool activatedOnly;
 
-    Section("Fast travel");
+    Section(T("Fast travel"));
     ImGui::PushStyleColor(ImGuiCol_Text, kMuted);
-    ImGui::TextWrapped("Pick a place and press Teleport there to go straight to it, activated or not. For shrines you can also press "
+    ImGui::TextWrapped("%s", T("Pick a place and press Teleport there to go straight to it, activated or not. For shrines you can also press "
                        "Unlock, open the map and travel there; as soon as you arrive it's put back the way it was. Don't save while "
-                       "one is unlocked.");
+                       "one is unlocked."));
     ImGui::PopStyleColor();
     uint32_t probe;
-    if (!GameData::GetEnum("DungeonState.Dungeon000", probe)) { ImGui::TextColored(kWarn, "Looking for the game's travel data..."); return; }
+    if (!GameData::GetEnum("DungeonState.Dungeon000", probe)) { ImGui::TextColored(kWarn, "%s", T("Looking for the game's travel data...")); return; }
 
-    for (const TempUnlock& u : g_unlocked) ImGui::TextColored(kAccent, "Unlocked: %s - open the map and travel there", u.name.c_str());
-    if (!g_unlocked.empty()) { if (ImGui::Button("Lock again now")) RelockShrines("button"); }
+    for (const TempUnlock& u : g_unlocked) ImGui::TextColored(kAccent, T("Unlocked: %s - open the map and travel there"), u.name.c_str());
+    if (!g_unlocked.empty()) { if (ImGui::Button(TId("Lock again now", "relock_shrines").c_str())) RelockShrines("button"); }
 
-    static const char* const tabs[] = {"Surface", "Sky", "Lightroots", "Towers", "Saved spots"};
+    const char* tabs[] = {T("Surface"), T("Sky"), T("Lightroots"), T("Towers"), T("Saved spots")};
     if (SubTabs("travelTabs", tabs, 5, tab)) selected = nullptr;
     if (tab == 4) { SavedSpotsPanel(); return; }
-    if (ImGui::Checkbox("Activated only", &activatedOnly)) selected = nullptr;
+    if (ImGui::Checkbox(TId("Activated only", "activated_only").c_str(), &activatedOnly)) selected = nullptr;
     // Sky shrines are the ones above kSkyY; the rest are on the surface (cave shrines included).
     auto inTab = [&](const TravelPoint* p) {
         return tab == 0 ? p->kind == kShrine && p->y <= kSkyY : tab == 1 ? p->kind == kShrine && p->y > kSkyY
@@ -2917,7 +2949,7 @@ static void TravelPanel() {
         static char result[128];
         const char* what = tab == 2 ? "lightroots" : "shrines";
         if (!confirm) {
-            if (ImGui::Button("Reveal the nearest")) {
+            if (ImGui::Button(TId("Reveal the nearest", "reveal_nearest").c_str())) {
                 const TravelPoint* p = NearestHidden(inTab);
                 if (!p) snprintf(result, sizeof result, "Every %s here is already on the map.", tab == 2 ? "lightroot" : "shrine");
                 else {
@@ -2927,13 +2959,13 @@ static void TravelPanel() {
                 }
             }
             ImGui::SameLine();
-            if (ImGui::Button(tab == 2 ? "Mark every lightroot as found" : "Mark every shrine as found")) { confirm = 1; result[0] = 0; }
+            if (ImGui::Button(tab == 2 ? TId("Mark every lightroot as found", "mark_found").c_str() : TId("Mark every shrine as found", "mark_found").c_str())) { confirm = 1; result[0] = 0; }
             if (tab == 2) {
                 ImGui::SameLine();
-                if (ImGui::Button("Unlock every lightroot")) { confirm = 2; result[0] = 0; }
+                if (ImGui::Button(TId("Unlock every lightroot", "unlock_all_lr").c_str())) { confirm = 2; result[0] = 0; }
             }
         } else {
-            if (ImGui::Button(confirm == 1 ? "Yes, mark them all" : "Yes, light them all")) {
+            if (ImGui::Button(confirm == 1 ? TId("Yes, mark them all", "confirm_travel").c_str() : TId("Yes, light them all", "confirm_travel").c_str())) {
                 if (confirm == 1) {
                     int n = 0;
                     for (const TravelPoint& p : kPoints) if (inTab(&p) && !IsFound(p) && CanReveal(p) && MarkFound(p)) n++;
@@ -2944,10 +2976,10 @@ static void TravelPanel() {
                 confirm = 0;
             }
             ImGui::SameLine();
-            if (ImGui::Button("Cancel")) confirm = 0;
+            if (ImGui::Button(TId("Cancel", "cancel_travel").c_str())) confirm = 0;
         }
-        if (confirm == 1) ImGui::TextColored(kWarn, "Puts every %s on the map as found (not activated). It stays that way once the game saves.", what);
-        else if (confirm == 2) ImGui::TextColored(kWarn, "Lights all 120 and makes them travel points. It stays that way once the game saves.");
+        if (confirm == 1) ImGui::TextColored(kWarn, T("Puts every %s on the map as found (not activated). It stays that way once the game saves."), T(what));
+        else if (confirm == 2) ImGui::TextColored(kWarn, "%s", T("Lights all 120 and makes them travel points. It stays that way once the game saves."));
         else if (result[0]) ImGui::TextColored(kAccent, "%s", result);
     }
     std::vector<const TravelPoint*> shown;
@@ -2962,25 +2994,25 @@ static void TravelPanel() {
     MiniMap(selected, shown, tab == 1 ? 2 : tab == 2 ? 1 : 0);  // sky shrines: the sky map; lightroots: the Depths map
     if (selected) {
         PointStatus s = StatusOf(*selected);
-        ImGui::TextColored(s.color, "[%s]", s.label);
+        ImGui::TextColored(s.color, "[%s]", T(s.label));
         ImGui::SameLine();
         PointHint(*selected);  // name, layer, nearest place, distance and direction
     } else {
-        ImGui::TextColored(kMuted, "%d places here. Pick one on the map.", (int)shown.size());
+        ImGui::TextColored(kMuted, T("%d places here. Pick one on the map."), (int)shown.size());
     }
     ImGui::Spacing();
 
     if (!selected) return;
-    if (ImGui::Button("Teleport there")) TeleportTo(selected->x, selected->y + 0.5f, selected->z);
+    if (ImGui::Button(TId("Teleport there", "tp_there").c_str())) TeleportTo(selected->x, selected->y + 0.5f, selected->z);
     if (selected->kind != kShrine) return;
     ImGui::SameLine();
     std::string key = std::string("DungeonState.") + selected->id;
     uint32_t st = 0;
     if (!GameData::GetEnum(key.c_str(), st)) return;
     bool pending = std::any_of(g_unlocked.begin(), g_unlocked.end(), [&](const TempUnlock& u) { return u.id == selected->id; });
-    if (StatusOf(*selected).activated) ImGui::TextColored(kMuted, "%s is already a travel point.", selected->name);
-    else if (st == hidden) ImGui::TextColored(kMuted, "%s hasn't risen from the ground yet, so it can't be unlocked.", selected->name);
-    else if (!pending && ImGui::Button("Unlock for travel")) {
+    if (StatusOf(*selected).activated) ImGui::TextColored(kMuted, T("%s is already a travel point."), selected->name);
+    else if (st == hidden) ImGui::TextColored(kMuted, T("%s hasn't risen from the ground yet, so it can't be unlocked."), selected->name);
+    else if (!pending && ImGui::Button(TId("Unlock for travel", "unlock_travel").c_str())) {
         // A shrine you've never been near only shows on the map once it's also marked visited.
         std::string visitKey = std::string("IsVisitLocation.") + selected->id;
         bool visited = true;
@@ -3093,11 +3125,11 @@ static void RemoveItemsPanel() {
     }
     std::sort(rows.begin(), rows.end(), [](const Row& a, const Row& b) { return a.name < b.name; });
 
-    Section("Remove materials and Zonai devices");
-    if (rows.empty()) { ImGui::TextColored(kWarn, "Looking for your inventory (load a save and play for a moment)..."); return; }
+    Section(T("Remove materials and Zonai devices"));
+    if (rows.empty()) { ImGui::TextColored(kWarn, "%s", T("Looking for your inventory (load a save and play for a moment)...")); return; }
     float sc = ImGui::GetStyle().FontScaleMain;
     ImGui::SetNextItemWidth(220 * sc);
-    ImGui::InputTextWithHint("##removefilter", "Search your items", filter, sizeof filter);
+    ImGui::InputTextWithHint("##removefilter", T("Search your items"), filter, sizeof filter);
     std::string f = filter;
     for (char& c : f) c = (char)tolower((unsigned char)c);
     const Row* selected = nullptr;
@@ -3124,7 +3156,7 @@ static void RemoveItemsPanel() {
     snprintf(label, sizeof label, "Remove %d##rmn", amount);
     if (ImGui::Button(label)) RemoveItem(selected->pouch, selected->id.c_str(), amount, result, sizeof result);
     ImGui::SameLine();
-    if (ImGui::Button("Remove all##rma")) RemoveItem(selected->pouch, selected->id.c_str(), 0, result, sizeof result);
+    if (ImGui::Button(TId("Remove all", "rma").c_str())) RemoveItem(selected->pouch, selected->id.c_str(), 0, result, sizeof result);
     ImGui::EndDisabled();
     ImGui::SameLine();
     ImGui::TextColored(kAccent, "%s", result);
@@ -3140,12 +3172,12 @@ static void ItemsPanel() {
     static char filter[32], result[96];
     static int amount = 10;
 
-    Section("Add materials and Zonai devices");
+    Section(T("Add materials and Zonai devices"));
     ImGui::PushStyleColor(ImGuiCol_Text, kMuted);
-    ImGui::TextWrapped("Pick an item and an amount. If you have it, the stack goes up (max 999); if not, it goes into a free slot.");
+    ImGui::TextWrapped("%s", T("Pick an item and an amount. If you have it, the stack goes up (max 999); if not, it goes into a free slot."));
     ImGui::PopStyleColor();
     ImGui::SetNextItemWidth(220 * ImGui::GetStyle().FontScaleMain);
-    ImGui::InputTextWithHint("##itemfilter", "Search items", filter, sizeof filter);
+    ImGui::InputTextWithHint("##itemfilter", T("Search items"), filter, sizeof filter);
     std::string f = filter;
     for (char& c : f) c = (char)tolower((unsigned char)c);
 
@@ -3159,7 +3191,7 @@ static void ItemsPanel() {
         snprintf(text, sizeof text, "%s##%s", it->name, it->id);
         if (ImGui::Selectable(text, selected == it, ImGuiSelectableFlags_AllowOverlap)) selected = it;
         ImGui::SameLine(300 * ImGui::GetStyle().FontScaleMain);
-        ImGui::TextColored(kMuted, "%s", strcmp(it->pouch, "SpecialParts") ? "material" : "Zonai device");
+        ImGui::TextColored(kMuted, "%s", strcmp(it->pouch, "SpecialParts") ? T("material") : T("Zonai device"));
     }
     ImGui::EndChild();
 
@@ -3167,7 +3199,7 @@ static void ItemsPanel() {
     ImGui::InputInt("Amount", &amount, 1, 10);
     amount = std::clamp(amount, 1, kMaxStack);
     ImGui::BeginDisabled(!selected);
-    if (ImGui::Button(selected ? (std::string("Add ") + selected->name).c_str() : "Add")) AddItem(*selected, amount, result, sizeof result);
+    if (ImGui::Button(selected ? (std::string(T("Add ")) + selected->name + "###add_item").c_str() : TId("Add", "add_item").c_str())) AddItem(*selected, amount, result, sizeof result);
     ImGui::EndDisabled();
     ImGui::SameLine();
     ImGui::TextColored(kAccent, "%s", result);
@@ -3242,12 +3274,12 @@ static void MealCreatorPanel() {
     static const MealDish* dish;
     static char filter[32], result[96];
     static int effect = 5, level = 3, minutes = 30, hearts = 20, count = 1;
-    Section("Meal creator");
+    Section(T("Meal creator"));
     ImGui::PushStyleColor(ImGuiCol_Text, kMuted);
-    ImGui::TextWrapped("Pick a dish, then choose what it does. It goes into your food pouch; eat it to get the buff.");
+    ImGui::TextWrapped("%s", T("Pick a dish, then choose what it does. It goes into your food pouch; eat it to get the buff."));
     ImGui::PopStyleColor();
     ImGui::SetNextItemWidth(220 * sc);
-    ImGui::InputTextWithHint("##mealfilter", "Search dishes", filter, sizeof filter);
+    ImGui::InputTextWithHint("##mealfilter", T("Search dishes"), filter, sizeof filter);
     std::string f = filter;
     for (char& c : f) c = (char)tolower((unsigned char)c);
     ImGui::BeginChild("meals", ImVec2(0, 260 * sc), ImGuiChildFlags_Borders);  // its own tab now: room for more
@@ -3262,29 +3294,29 @@ static void MealCreatorPanel() {
     ImGui::EndChild();
 
     ImGui::SetNextItemWidth(260 * sc);
-    ImGui::SliderInt("Hearts restored", &hearts, 0, 40, hearts ? "%d hearts" : "none");
+    ImGui::SliderInt(TId("Hearts restored", "meal_hearts").c_str(), &hearts, 0, 40, hearts ? T("%d hearts") : T("none"));
     ImGui::SetNextItemWidth(260 * sc);
-    if (ImGui::BeginCombo("Buff", kMealEffects[effect].name)) {
+    if (ImGui::BeginCombo(TId("Buff", "meal_buff").c_str(), T(kMealEffects[effect].name))) {
         for (int i = 0; i < (int)(sizeof kMealEffects / sizeof kMealEffects[0]); i++)
-            if (ImGui::Selectable(kMealEffects[i].name, i == effect)) effect = i;
+            if (ImGui::Selectable(T(kMealEffects[i].name), i == effect)) effect = i;
         ImGui::EndCombo();
     }
     const MealEffect& fx = kMealEffects[effect];
     if (fx.maxLevel) {
         level = std::clamp(level, 1, fx.maxLevel);
         ImGui::SetNextItemWidth(260 * sc);
-        ImGui::SliderInt("Level", &level, 1, fx.maxLevel);
-        ImGui::TextDisabled("Level: %s", fx.levelHint);
+        ImGui::SliderInt(TId("Level", "meal_level").c_str(), &level, 1, fx.maxLevel);
+        ImGui::TextDisabled(T("Level: %s"), T(fx.levelHint));
     }
     if (fx.timed) {
         ImGui::SetNextItemWidth(260 * sc);
-        ImGui::SliderInt("Lasts", &minutes, 1, 60, "%d min");
+        ImGui::SliderInt(TId("Lasts", "meal_lasts").c_str(), &minutes, 1, 60, T("%d min"));
     }
     ImGui::SetNextItemWidth(160 * sc);
-    ImGui::InputInt("How many", &count, 1, 5);
+    ImGui::InputInt(TId("How many", "meal_count").c_str(), &count, 1, 5);
     count = std::clamp(count, 1, 99);
     ImGui::BeginDisabled(!dish);
-    if (ImGui::Button(dish ? (std::string("Add ") + dish->name).c_str() : "Pick a dish"))
+    if (ImGui::Button(dish ? (std::string(T("Add ")) + dish->name + "###add_dish").c_str() : TId("Pick a dish", "add_dish").c_str()))
         CreateMeal(*dish, fx, hearts * 4, level, minutes * 60, count, result, sizeof result);
     ImGui::EndDisabled();
     ImGui::SameLine();
@@ -3345,15 +3377,15 @@ static void TickItemMultiplier() {
 
 static void ItemMultiplierPanel() {
     float sc = ImGui::GetStyle().FontScaleMain;
-    Section("Item multiplier");
-    ImGui::Checkbox("Multiply pickups", &g_itemMultOn);
+    Section(T("Item multiplier"));
+    ImGui::Checkbox(TId("Multiply pickups", "mult_pickups").c_str(), &g_itemMultOn);
     ImGui::SameLine();
     ImGui::SetNextItemWidth(220 * sc);
     ImGui::SliderInt("##itemmult", &g_itemMult, 2, 10, "x%d");
     ImGui::PushStyleColor(ImGuiCol_Text, kMuted);
-    ImGui::TextWrapped("Whatever you pick up (materials, Zonai devices, arrows and Poes) arrives that many times over, up "
+    ImGui::TextWrapped("%s", T("Whatever you pick up (materials, Zonai devices, arrows and Poes) arrives that many times over, up "
                        "to 999 a stack. Weapons, shields, bows, armor, meals and key items stay as they are. Shop "
-                       "purchases count as pickups too.");
+                       "purchases count as pickups too."));
     ImGui::PopStyleColor();
 }
 
@@ -3424,50 +3456,50 @@ static void ActiveBuffPanel() {
     float sc = ImGui::GetStyle().FontScaleMain;
     static int effect = 5, level = 3, minutes = 30;
     static char result[96];
-    Section("Active buff");
+    Section(T("Active buff"));
     GameData::CookBuffState* s = GameData::CookBuff();
-    if (!s) { ImGui::TextColored(kWarn, "Looking for Link's buffs (play for a moment)..."); return; }
-    ImGui::Text("Now");
+    if (!s) { ImGui::TextColored(kWarn, "%s", T("Looking for Link's buffs (play for a moment)...")); return; }
+    ImGui::TextUnformatted(T("Now"));
     ImGui::SameLine();
     int secs = (int)(s->frames / kBuffFps);
-    if (s->type == 0) ImGui::TextColored(kMuted, "no buff");
-    else ImGui::TextColored(kAccent, "%s, level %d, %d:%02d left", CookBuffName(s->type), s->level, secs / 60, secs % 60);
+    if (s->type == 0) ImGui::TextColored(kMuted, "%s", T("no buff"));
+    else ImGui::TextColored(kAccent, T("%s, level %d, %d:%02d left"), T(CookBuffName(s->type)), s->level, secs / 60, secs % 60);
 
     ImGui::SetNextItemWidth(260 * sc);
-    if (ImGui::BeginCombo("Buff##active", kMealEffects[effect].name)) {
+    if (ImGui::BeginCombo(TId("Buff", "active_buff").c_str(), T(kMealEffects[effect].name))) {
         for (int i = 0; i < (int)(sizeof kMealEffects / sizeof kMealEffects[0]); i++)
-            if (kMealEffects[i].timed && ImGui::Selectable(kMealEffects[i].name, i == effect)) effect = i;
+            if (kMealEffects[i].timed && ImGui::Selectable(T(kMealEffects[i].name), i == effect)) effect = i;
         ImGui::EndCombo();
     }
     const MealEffect& fx = kMealEffects[effect];
     level = std::clamp(level, 1, fx.maxLevel);
     ImGui::SetNextItemWidth(260 * sc);
-    ImGui::SliderInt("Level##active", &level, 1, fx.maxLevel);
+    ImGui::SliderInt(TId("Level", "active_level").c_str(), &level, 1, fx.maxLevel);
     ImGui::SetNextItemWidth(260 * sc);
-    ImGui::SliderInt("Lasts##active", &minutes, 1, 60, "%d min");
+    ImGui::SliderInt(TId("Lasts", "active_lasts").c_str(), &minutes, 1, 60, T("%d min"));
     int type = CookEnumIndex(fx.id);
     float frames = minutes * 60 * kBuffFps;
-    if (ImGui::Button("Give me this buff")) {
+    if (ImGui::Button(TId("Give me this buff", "give_buff").c_str())) {
         bool ok = type > 0 && ApplyBuff(type, level, frames);
         snprintf(result, sizeof result, ok ? "Applied" : "Couldn't write it");
         Log("buff: gave %s (%d) level %d for %d min: %s", fx.id, type, level, minutes, ok ? "ok" : "FAILED");
         if (g_buffHold) { g_buffHoldType = type; g_buffHoldLv = level; g_buffHoldFrames = frames; }
     }
     ImGui::SameLine();
-    if (ImGui::Button("Clear buff")) {
+    if (ImGui::Button(TId("Clear buff", "clear_buff").c_str())) {
         g_buffHold = false;
         ApplyBuff(0, 0, 0.0f);
         snprintf(result, sizeof result, "Cleared");
     }
     ImGui::SameLine();
-    if (ImGui::Checkbox("Keep it running", &g_buffHold) && g_buffHold) {
+    if (ImGui::Checkbox(TId("Keep it running", "keep_buff").c_str(), &g_buffHold) && g_buffHold) {
         g_buffHoldType = type; g_buffHoldLv = level; g_buffHoldFrames = frames;
         ApplyBuff(type, level, frames);
     }
-    if (result[0]) { ImGui::SameLine(); ImGui::TextColored(kAccent, "%s", result); }
+    if (result[0]) { ImGui::SameLine(); ImGui::TextColored(kAccent, "%s", T(result)); }
     ImGui::PushStyleColor(ImGuiCol_Text, kMuted);
-    ImGui::TextWrapped("Sets the meal buff Link has right now, as if he'd eaten it (replaces the one he has). Keep it "
-                       "running holds it at full time.");
+    ImGui::TextWrapped("%s", T("Sets the meal buff Link has right now, as if he'd eaten it (replaces the one he has). Keep it "
+                       "running holds it at full time."));
     ImGui::PopStyleColor();
 }
 
@@ -3541,33 +3573,33 @@ static void TickWeaponPerks() {
 }
 
 static void WeaponPerksPanel() {
-    Section("Weapon perks");
+    Section(T("Weapon perks"));
     ImGui::PushStyleColor(ImGuiCol_Text, kMuted);
-    ImGui::TextWrapped("Special abilities some weapons have, added to whatever weapon Link is holding (swords, "
-                       "claymores, spears). Untick to put the weapon back the way it was.");
+    ImGui::TextWrapped("%s", T("Special abilities some weapons have, added to whatever weapon Link is holding (swords, "
+                       "claymores, spears). Untick to put the weapon back the way it was."));
     ImGui::PopStyleColor();
     char name[64] = {};
     uint64_t* bits = GameData::HeldWeaponPerks(name, sizeof name);
     if (bits) {
-        ImGui::Text("Holding");
+        ImGui::TextUnformatted(T("Holding"));
         ImGui::SameLine();
         ImGui::TextColored(kAccent, "%s", GearName(name));
         uint64_t own[2] = {g_perkBits == bits ? g_perkOrig[0] : bits[0], g_perkBits == bits ? g_perkOrig[1] : bits[1]};
         std::string has;
         for (const WeaponPerk& p : kWeaponPerks)
-            if (own[p.bit / 64] >> (p.bit % 64) & 1) has += (has.empty() ? "" : ", ") + std::string(p.label);
-        if (!has.empty()) ImGui::TextDisabled("Built in: %s", has.c_str());
+            if (own[p.bit / 64] >> (p.bit % 64) & 1) has += (has.empty() ? "" : ", ") + std::string(T(p.label));
+        if (!has.empty()) ImGui::TextDisabled(T("Built in: %s"), has.c_str());
     } else {
-        ImGui::TextDisabled("Equip a sword, claymore or spear (looking for it...)");
+        ImGui::TextDisabled("%s", T("Equip a sword, claymore or spear (looking for it...)"));
     }
     for (int i = 0; i < kWeaponPerkCount; i++) {
-        ImGui::Checkbox(kWeaponPerks[i].label, &g_perkOn[i]);
+        ImGui::Checkbox(TId(kWeaponPerks[i].label, kWeaponPerks[i].label).c_str(), &g_perkOn[i]);
         ImGui::SameLine();
-        ImGui::TextDisabled("(%s)", kWeaponPerks[i].from);
+        ImGui::TextDisabled("(%s)", T(kWeaponPerks[i].from));
     }
-    if (ImGui::Button("All perks")) for (bool& b : g_perkOn) b = true;
+    if (ImGui::Button(TId("All perks", "all_perks").c_str())) for (bool& b : g_perkOn) b = true;
     ImGui::SameLine();
-    if (ImGui::Button("No perks")) for (bool& b : g_perkOn) b = false;
+    if (ImGui::Button(TId("No perks", "no_perks").c_str())) for (bool& b : g_perkOn) b = false;
 }
 
 // Buffs page (2026-11-09: sub-tabs instead of four sections stacked in one long scroll; user: "make the buffs tab
@@ -3577,10 +3609,11 @@ static void BuffsPage() {
     static int tab;
     bool perks = false;
     for (bool b : g_perkOn) perks |= b;
-    char t0[48], t2[48];
-    snprintf(t0, sizeof t0, "Active buff%s###buff", g_buffHold ? " (on)" : "");
-    snprintf(t2, sizeof t2, "Weapon perks%s###perks", perks ? " (on)" : "");
-    const char* tabs[] = {t0, "Meal creator###meal", t2};
+    char t0[64], t1[64], t2[64];
+    snprintf(t0, sizeof t0, "%s%s###buff", T("Active buff"), g_buffHold ? T(" (on)") : "");
+    snprintf(t1, sizeof t1, "%s###meal", T("Meal creator"));
+    snprintf(t2, sizeof t2, "%s%s###perks", T("Weapon perks"), perks ? T(" (on)") : "");
+    const char* tabs[] = {t0, t1, t2};
     SubTabs("bufftabs", tabs, 3, tab);
     switch (tab) {
     case 0: ActiveBuffPanel(); break;
@@ -3870,26 +3903,26 @@ static void ArmoryPanel() {
             });
     }
 
-    Section("Armory");
+    Section(T("Armory"));
     ImGui::PushStyleColor(ImGuiCol_Text, kMuted);
-    ImGui::TextWrapped("Add weapons, bows, shields and armor straight to your inventory. Gear arrives at full durability.");
+    ImGui::TextWrapped("%s", T("Add weapons, bows, shields and armor straight to your inventory. Gear arrives at full durability."));
     ImGui::PopStyleColor();
 
-    static const char* const tabs[] = {"Weapons", "Bows", "Shields", "Armor", "Your gear"};
+    const char* tabs[] = {T("Weapons"), T("Bows"), T("Shields"), T("Armor"), T("Your gear")};
     if (SubTabs("armorytabs", tabs, 5, tab)) { selected = nullptr; result[0] = 0; }
     if (tab == 4) { YourGearPanel(); return; }
 
     std::vector<std::string> have;
     int capacity = 0;
     bool haveInv = GameData::PouchNames(kGearCat[tab], have, &capacity);
-    if (!haveInv) ImGui::TextColored(kWarn, "Looking for your inventory (play for a moment)...");
+    if (!haveInv) ImGui::TextColored(kWarn, "%s", T("Looking for your inventory (play for a moment)..."));
     else if (tab < 3) GearSlots(tab, (int)have.size());
-    else ImGui::TextColored(kMuted, "%d armor pieces owned", (int)have.size());
+    else ImGui::TextColored(kMuted, T("%d armor pieces owned"), (int)have.size());
 
     ImGui::SetNextItemWidth(220 * sc);
-    ImGui::InputTextWithHint("##gearfilter", "Search", filter, sizeof filter);
+    ImGui::InputTextWithHint("##gearfilter", T("Search"), filter, sizeof filter);
     if (tab == 3) {
-        static const char* const parts[] = {"All", "Head", "Body", "Legs"};
+        const char* parts[] = {T("All"), T("Head"), T("Body"), T("Legs")};
         for (int i = 0; i < 4; i++) { ImGui::SameLine(); if (ImGui::RadioButton(parts[i], part == i)) part = i; }
     }
     std::string f = filter;
@@ -3898,12 +3931,12 @@ static void ArmoryPanel() {
     // Sort: by name (as before), or strongest / longest-lasting first (armor: defense). Ties fall back to name order.
     static int sortBy[4];  // per tab: 0 name, 1 attack/guard/defense, 2 durability
     const char* statWord = tab == 2 ? "Guard" : tab == 3 ? "Defense" : "Attack";
-    ImGui::TextColored(kMuted, "Sort by");
+    ImGui::TextColored(kMuted, "%s", T("Sort by"));
     ImGui::SameLine();
-    if (ImGui::RadioButton("Name", sortBy[tab] == 0)) sortBy[tab] = 0;
+    if (ImGui::RadioButton(TId("Name", "sort_name").c_str(), sortBy[tab] == 0)) sortBy[tab] = 0;
     ImGui::SameLine();
-    if (ImGui::RadioButton(statWord, sortBy[tab] == 1)) sortBy[tab] = 1;
-    if (tab < 3) { ImGui::SameLine(); if (ImGui::RadioButton("Durability", sortBy[tab] == 2)) sortBy[tab] = 2; }
+    if (ImGui::RadioButton(TId(statWord, "sort_stat").c_str(), sortBy[tab] == 1)) sortBy[tab] = 1;
+    if (tab < 3) { ImGui::SameLine(); if (ImGui::RadioButton(TId("Durability", "sort_dur").c_str(), sortBy[tab] == 2)) sortBy[tab] = 2; }
     std::vector<const GearEntry*> order = sorted[tab];
     if (sortBy[tab])
         std::stable_sort(order.begin(), order.end(), [&](const GearEntry* a, const GearEntry* b) {
@@ -3917,9 +3950,9 @@ static void ArmoryPanel() {
     ImGuiTableFlags tf = ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY | ImGuiTableFlags_BordersOuter | ImGuiTableFlags_SizingStretchProp;
     if (ImGui::BeginTable("gearlist", 4, tf, ImVec2(0, listH))) {
         ImGui::TableSetupScrollFreeze(0, 1);
-        ImGui::TableSetupColumn("Name", ImGuiTableColumnFlags_WidthStretch, 4.0f);
-        ImGui::TableSetupColumn(stat, ImGuiTableColumnFlags_WidthStretch, 1.2f);
-        ImGui::TableSetupColumn(tab == 3 ? "Upgrade" : "Durability", ImGuiTableColumnFlags_WidthStretch, 1.4f);
+        ImGui::TableSetupColumn(T("Name"), ImGuiTableColumnFlags_WidthStretch, 4.0f);
+        ImGui::TableSetupColumn(T(stat), ImGuiTableColumnFlags_WidthStretch, 1.2f);
+        ImGui::TableSetupColumn(tab == 3 ? T("Upgrade") : T("Durability"), ImGuiTableColumnFlags_WidthStretch, 1.4f);
         ImGui::TableSetupColumn("##owned", ImGuiTableColumnFlags_WidthStretch, 1.0f);
         ImGui::TableHeadersRow();
         for (const GearEntry* g : order) {
@@ -3942,10 +3975,10 @@ static void ArmoryPanel() {
             ImGui::TableNextColumn();
             if (tab == 3) {
                 if (g->stars) ImGui::TextColored(kAccent, "%.*s", g->stars * 2, "* * * * * ");
-                else ImGui::TextColored(kMuted, "base");
+                else ImGui::TextColored(kMuted, "%s", T("base"));
             } else ImGui::TextColored(kMuted, "%d", g->maxLife);
             ImGui::TableNextColumn();
-            if (owned) ImGui::TextColored(kAccent, owned > 1 ? "owned x%d" : "owned", owned);
+            if (owned) ImGui::TextColored(kAccent, owned > 1 ? T("owned x%d") : T("owned"), owned);
         }
         ImGui::EndTable();
     }
@@ -3954,7 +3987,7 @@ static void ArmoryPanel() {
     ImGui::Spacing();
     ImGui::BeginChild("gearcard", ImVec2(0, ImGui::GetFrameHeightWithSpacing() * 2 + ImGui::GetTextLineHeightWithSpacing() + 16 * sc),
                       ImGuiChildFlags_Borders);
-    if (!selected) ImGui::TextColored(kMuted, "Pick something from the list.");
+    if (!selected) ImGui::TextColored(kMuted, "%s", T("Pick something from the list."));
     else {
         if (g_fontBold) ImGui::PushFont(g_fontBold);
         ImGui::TextColored(kText, "%s", selected->name);
@@ -3967,7 +4000,7 @@ static void ArmoryPanel() {
         else
             ImGui::TextColored(kMuted, "  %s %d, durability %d", stat, selected->power, selected->maxLife);
         ImGui::BeginDisabled(!haveInv);
-        if (ImGui::Button("Add to inventory")) AddGear(*selected, result, sizeof result);
+        if (ImGui::Button(TId("Add to inventory", "armory_add").c_str())) AddGear(*selected, result, sizeof result);
         ImGui::EndDisabled();
         ImGui::SameLine();
         ImGui::TextColored(strncmp(result, "Added", 5) ? kWarn : kAccent, "%s", result);
@@ -4342,13 +4375,13 @@ static void KillNearbyEnemies() {
 }
 
 static void EnemiesPanel() {
-    Section("Enemies");
+    Section(T("Enemies"));
     // A request lost in the shared main-thread job slot would leave this busy for good.
     if (g_killBusy && NowSeconds() - g_killStarted > 5.0) { g_killBusy = false; strcpy(g_killStatus, "That didn't go through, try again"); }
-    if (ImGui::Button("Defeat nearby enemies")) KillNearbyEnemies();
+    if (ImGui::Button(TId("Defeat nearby enemies", "kill_nearby").c_str())) KillNearbyEnemies();
     ImGui::SameLine();
     ImGui::SetNextItemWidth(180 * ImGui::GetStyle().FontScaleMain);
-    ImGui::SliderFloat("Within##kill", &g_killRadius, 5.0f, 200.0f, "%.0f m");
+    ImGui::SliderFloat(TId("Within", "kill_within").c_str(), &g_killRadius, 5.0f, 200.0f, T("%.0f m"));
     if (g_killStatus[0]) {
         ImGui::SameLine();
         ImGui::TextColored(kAccent, "%s", g_killStatus);
@@ -4400,14 +4433,14 @@ static void DragonsPanel() {
             g_dragonBusy = false;
         }).detach();
     }
-    Section("Dragons in the world");
+    Section(T("Dragons in the world"));
     ImGui::PushStyleColor(ImGuiCol_Text, kMuted);
-    ImGui::TextWrapped("Dragons always fly their own route across the sky (or the Depths), so a spawned one flies off to it "
-                       "straight away. Go to it puts Link just above it.");
+    ImGui::TextWrapped("%s", T("Dragons always fly their own route across the sky (or the Depths), so a spawned one flies off to it "
+                       "straight away. Go to it puts Link just above it."));
     ImGui::PopStyleColor();
     std::vector<DragonSeen> list;
     { std::lock_guard<std::mutex> lk(g_dragonLock); list = g_dragons; }
-    if (list.empty()) { ImGui::TextDisabled(g_dragonBusy ? "Looking for dragons..." : "No dragon is loaded right now."); return; }
+    if (list.empty()) { ImGui::TextDisabled("%s", g_dragonBusy ? T("Looking for dragons...") : T("No dragon is loaded right now.")); return; }
     for (size_t i = 0; i < list.size(); i++) {
         float p[3];
         uint32_t state = 0;
@@ -4416,14 +4449,14 @@ static void DragonsPanel() {
         const char* name = list[i].id.c_str();
         for (const MobInfo& m : kMobs) if (list[i].id == m.id) { name = m.name; break; }
         ImGui::PushID((int)i);
-        if (ImGui::Button("Go to it")) TeleportTo(p[0], p[1] + 6.0f, p[2]);
+        if (ImGui::Button(TId("Go to it", "dragon_go").c_str())) TeleportTo(p[0], p[1] + 6.0f, p[2]);
         ImGui::PopID();
         ImGui::SameLine();
         float dx = p[0] - link[0], dy = p[1] - link[1], dz = p[2] - link[2];
         ImGui::Text("%s", name);
         ImGui::SameLine();
-        if (havePos) ImGui::TextColored(kMuted, "%.0f m away, %s", std::sqrt(dx * dx + dy * dy + dz * dz),
-                                        p[1] < -100 ? "in the Depths" : p[1] > 1000 ? "in the sky" : "over the surface");
+        if (havePos) ImGui::TextColored(kMuted, T("%.0f m away, %s"), std::sqrt(dx * dx + dy * dy + dz * dz),
+                                        p[1] < -100 ? T("in the Depths") : p[1] > 1000 ? T("in the sky") : T("over the surface"));
     }
 }
 
@@ -4434,9 +4467,9 @@ static void SpawnPanel() {
     static const MobInfo* selected;
     static char filter[32], custom[64] = "";
 
-    Section("Spawn monsters, creatures, weapons, items and objects");
+    Section(T("Spawn monsters, creatures, weapons, items and objects"));
     ImGui::PushStyleColor(ImGuiCol_Text, kMuted);
-    ImGui::TextWrapped("Spawns in front of Link, facing him. Bosses may act strangely (or crash the game) outside their own arenas.");
+    ImGui::TextWrapped("%s", T("Spawns in front of Link, facing him. Bosses may act strangely (or crash the game) outside their own arenas."));
     ImGui::PopStyleColor();
 
     // Lists built here rather than in mobs.inc, each spawned as a pickup lying on the ground:
@@ -4466,13 +4499,13 @@ static void SpawnPanel() {
             for (Row& r : rows[k]) { extra[k].push_back(r.m); extraLabel[k].push_back(r.label); }
         }
     }
-    static const char* const tabs[] = {"Monsters", "Bosses", "Creatures", "Weapons", "Materials", "Other items",
-                                       "Zonai devices", "Objects", "Shrine objects"};
+    const char* tabs[] = {T("Monsters"), T("Bosses"), T("Creatures"), T("Weapons"), T("Materials"), T("Other items"),
+                          T("Zonai devices"), T("Objects"), T("Shrine objects")};
     static const int tabGroup[] = {0, 1, 2, 6, 7, 8, 3, 4, 5};  // tab -> group (0-5 from mobs.inc, 6-8 built above)
     static const int kTabs = sizeof tabs / sizeof tabs[0];
     if (SubTabs("spawntabs", tabs, kTabs, tab)) selected = nullptr;
     ImGui::SetNextItemWidth(220 * sc);
-    ImGui::InputTextWithHint("##mobfilter", "Search", filter, sizeof filter);
+    ImGui::InputTextWithHint("##mobfilter", T("Search"), filter, sizeof filter);
     std::string f = filter;
     for (char& c : f) c = (char)tolower((unsigned char)c);
 
@@ -4503,10 +4536,10 @@ static void SpawnPanel() {
     ImGui::EndChild();
 
     ImGui::SetNextItemWidth(160 * sc);
-    ImGui::SliderInt("How many", &count, 1, 50);
+    ImGui::SliderInt(TId("How many", "spawn_count").c_str(), &count, 1, 50);
     if (count > 20) { ImGui::SameLine(); ImGui::TextColored(kWarn, "Big groups can stutter or crash"); }
     ImGui::SetNextItemWidth(160 * sc);
-    ImGui::SliderFloat("Distance (m)", &distance, 3.0f, 30.0f, "%.0f");
+    ImGui::SliderFloat(TId("Distance (m)", "spawn_dist").c_str(), &distance, 3.0f, 30.0f, "%.0f");
     // The selected monster's usual gear, as the map places it.
     static bool armed = true;
     const char* gear[3] = {};
@@ -4516,7 +4549,7 @@ static void SpawnPanel() {
         for (int i = 0; i < 3; i++)
             if (ids[i][0]) { if (!names.empty()) names += ", "; names += GearName(ids[i]); }
         if (!names.empty()) {
-            ImGui::Checkbox("Give its usual gear", &armed);
+            ImGui::Checkbox(TId("Give its usual gear", "spawn_armed").c_str(), &armed);
             ImGui::SameLine();
             ImGui::TextColored(kMuted, "%s", names.c_str());
             if (armed) for (int i = 0; i < 3; i++) gear[i] = ids[i];
@@ -4524,33 +4557,33 @@ static void SpawnPanel() {
     }
     bool busy = g_spawnBusy;
     ImGui::BeginDisabled(!selected || busy);
-    if (ImGui::Button(selected ? (std::string("Spawn ") + selected->name).c_str() : "Spawn")) RequestSpawn(selected->id, count, distance, gear);
+    if (ImGui::Button(selected ? (std::string(T("Spawn ")) + selected->name + "###spawn_btn").c_str() : TId("Spawn", "spawn_btn").c_str())) RequestSpawn(selected->id, count, distance, gear);
     ImGui::EndDisabled();
     ImGui::SameLine();
     ImGui::TextColored(kAccent, "%s", g_spawnStatus);
 
     // Any actor by its internal name (e.g. BombFruit, Item_Fruit_A).
     ImGui::SetNextItemWidth(220 * sc);
-    ImGui::InputTextWithHint("##customactor", "Other actor (internal name)", custom, sizeof custom);
+    ImGui::InputTextWithHint("##customactor", T("Other actor (internal name)"), custom, sizeof custom);
     ImGui::SameLine();
     ImGui::BeginDisabled(!custom[0] || busy);
-    if (ImGui::Button("Spawn it")) RequestSpawn(custom, count, distance, nullptr);
+    if (ImGui::Button(TId("Spawn it", "spawn_custom").c_str())) RequestSpawn(custom, count, distance, nullptr);
     ImGui::EndDisabled();
     if (group == 1 || (selected && !strncmp(selected->id, "Enemy_Dragon_", 13))) DragonsPanel();
 }
 
 static void InfoPanel(float seconds, unsigned width, unsigned height) {
-    Section("Display");
-    ImGui::Text("Frame rate: %.0f fps", ImGui::GetIO().Framerate);
-    ImGui::Text("Resolution: %u x %u", width, height);
-    ImGui::Text("Running for: %.0f s", seconds);
-    Section("Game data");
+    Section(T("Display"));
+    ImGui::Text(T("Frame rate: %.0f fps"), ImGui::GetIO().Framerate);
+    ImGui::Text(T("Resolution: %u x %u"), width, height);
+    ImGui::Text(T("Running for: %.0f s"), seconds);
+    Section(T("Game data"));
     ImGui::TextColored(kMuted, "%s", GameData::Status());
-    Section("Position");
+    Section(T("Position"));
     float pos[3];
-    if (GameData::LinkPos(pos)) ImGui::Text("Link: %.2f, %.2f, %.2f (height %.0f m)", pos[0], pos[1], pos[2], pos[1]);
-    else ImGui::TextColored(kWarn, "Looking for Link's position...");
-    Section("Game code");
+    if (GameData::LinkPos(pos)) ImGui::Text(T("Link: %.2f, %.2f, %.2f (height %.0f m)"), pos[0], pos[1], pos[2], pos[1]);
+    else ImGui::TextColored(kWarn, "%s", T("Looking for Link's position..."));
+    Section(T("Game code"));
     ImGui::TextColored(kMuted, "%s", GameCall::Status());
 }
 
@@ -4720,10 +4753,10 @@ static void RestoredToast(unsigned width) {
     ImVec2 p = ImGui::GetCursorScreenPos();
     ImGui::Indent(14 * sc);
     if (g_fontBold) ImGui::PushFont(g_fontBold);
-    ImGui::TextColored(kAccent, "Cheats still on from last time");
+    ImGui::TextColored(kAccent, "%s", T("Cheats still on from last time"));
     if (g_fontBold) ImGui::PopFont();
     for (const std::string& s : g_restoredList) ImGui::Text("%s", s.c_str());
-    ImGui::TextColored(kMuted, "Settings > Controls turns them all off");
+    ImGui::TextColored(kMuted, "%s", T("Settings > Controls turns them all off"));
     ImGui::Unindent(14 * sc);
     AccentBar(p, ImGui::GetCursorScreenPos().y - p.y - ImGui::GetStyle().ItemSpacing.y);
     ImGui::End();
@@ -4736,33 +4769,50 @@ static void RestoredToast(unsigned width) {
 // panel doesn't resize under the slider while dragging.
 static void SettingsPage(float seconds, unsigned width, unsigned height) {
     static int tab;
-    const char* tabs[] = {"Look", "Controls", "Info"};
+    const char* tabs[] = {T("Look"), T("Controls"), T("Info")};
     SubTabs("settingstabs", tabs, 3, tab);
     float sc = ImGui::GetStyle().FontScaleMain;
     bool changed = false;
     if (tab == 0) {
-        Section("Menu");
+        Section(T("Language"));
+        const auto& langs = I18nLanguages();
+        int langIdx = I18nCurrentIndex();
+        const char* curLangName = (langIdx >= 0 && langIdx < (int)langs.size()) ? langs[langIdx].name.c_str() : "English";
+        ImGui::SetNextItemWidth(260 * sc);
+        if (ImGui::BeginCombo(TId("Language", "lang").c_str(), curLangName)) {
+            for (int i = 0; i < (int)langs.size(); i++) {
+                bool sel = (i == langIdx);
+                if (ImGui::Selectable(langs[i].name.c_str(), sel)) {
+                    I18nSetLanguage(langs[i].code);
+                    g_set.lang = langs[i].code;
+                    SaveSettings();
+                }
+                if (sel) ImGui::SetItemDefaultFocus();
+            }
+            ImGui::EndCombo();
+        }
+        Section(T("Menu"));
         static float size;
         static bool dragging;
         if (!dragging) size = g_set.size;  // follows the setting (e.g. after Reset) except while being dragged
         ImGui::SetNextItemWidth(260 * sc);
-        ImGui::SliderFloat("Size", &size, 0.75f, 1.5f, "%.2fx");
+        ImGui::SliderFloat(TId("Size", "menu_size").c_str(), &size, 0.75f, 1.5f, "%.2fx");
         dragging = ImGui::IsItemActive();
         if (ImGui::IsItemDeactivatedAfterEdit()) { g_set.size = size; g_styleDirty = changed = true; }
         ImGui::SameLine();
         if (ImGui::Button("100%")) { size = g_set.size = 1.0f; g_styleDirty = changed = true; }
-        ImGui::TextDisabled("The size changes when you let go of the slider.");
+        ImGui::TextDisabled("%s", T("The size changes when you let go of the slider."));
         ImGui::SetNextItemWidth(260 * sc);
-        changed |= ImGui::SliderInt("Width", &g_set.width, 480, 1000, "%d px");
-        ImGui::TextUnformatted("Side of the screen");
+        changed |= ImGui::SliderInt(TId("Width", "menu_width").c_str(), &g_set.width, 480, 1000, "%d px");
+        ImGui::TextUnformatted(T("Side of the screen"));
         ImGui::SameLine();
-        changed |= ImGui::RadioButton("Left", &g_set.side, 0);
+        changed |= ImGui::RadioButton(TId("Left", "side_left").c_str(), &g_set.side, 0);
         ImGui::SameLine();
-        changed |= ImGui::RadioButton("Right", &g_set.side, 1);
+        changed |= ImGui::RadioButton(TId("Right", "side_right").c_str(), &g_set.side, 1);
         int opacity = (int)std::lround(g_set.opacity * 100);
         ImGui::SetNextItemWidth(260 * sc);
-        if (ImGui::SliderInt("Background", &opacity, 50, 100, "%d%%")) { g_set.opacity = opacity / 100.0f; g_styleDirty = changed = true; }
-        Section("Accent color");
+        if (ImGui::SliderInt(TId("Background", "menu_bg").c_str(), &opacity, 50, 100, "%d%%")) { g_set.opacity = opacity / 100.0f; g_styleDirty = changed = true; }
+        Section(T("Accent color"));
         for (int i = 0; i < kAccentCount; i++) {
             ImVec4 col = Rgb(kAccents[i].rgb);
             ImGui::PushID(i);
@@ -4770,49 +4820,49 @@ static void SettingsPage(float seconds, unsigned width, unsigned height) {
             ImGui::PushStyleColor(ImGuiCol_ButtonHovered, col);
             ImGui::PushStyleColor(ImGuiCol_ButtonActive, col);
             ImGui::PushStyleColor(ImGuiCol_Text, Rgb(0x06120e));
-            if (ImGui::Button(g_set.accent == i ? "  On  " : "      ")) { g_set.accent = i; g_styleDirty = changed = true; }
+            if (ImGui::Button(g_set.accent == i ? TId("  On  ", "accent_on").c_str() : "      ")) { g_set.accent = i; g_styleDirty = changed = true; }
             ImGui::PopStyleColor(4);
             ImGui::PopID();
-            if (ImGui::IsItemHovered() || ImGui::IsItemFocused()) ImGui::SetTooltip("%s", kAccents[i].name);
+            if (ImGui::IsItemHovered() || ImGui::IsItemFocused()) ImGui::SetTooltip("%s", T(kAccents[i].name));
             if (i + 1 < kAccentCount) ImGui::SameLine();
         }
-        ImGui::TextDisabled("Now: %s", kAccents[g_set.accent].name);
+        ImGui::TextDisabled(T("Now: %s"), T(kAccents[g_set.accent].name));
     } else if (tab == 1) {
-        Section("Opening and closing");
+        Section(T("Opening and closing"));
         float hold = g_set.holdMs / 1000.0f;
         ImGui::SetNextItemWidth(260 * sc);
-        if (ImGui::SliderFloat("Hold crouch to open", &hold, 0.2f, 3.0f, "%.1f s")) {
+        if (ImGui::SliderFloat(TId("Hold crouch to open", "hold_crouch").c_str(), &hold, 0.2f, 3.0f, "%.1f s")) {
             g_set.holdMs = (int)std::lround(hold * 10) * 100;
             InputSetHoldMs(g_set.holdMs);
             changed = true;
         }
-        ImGui::TextDisabled("A shorter hold opens faster, but crouching may open the menu by accident.");
-        Section("Buttons");
+        ImGui::TextDisabled("%s", T("A shorter hold opens faster, but crouching may open the menu by accident."));
+        Section(T("Buttons"));
         ImGui::PushStyleColor(ImGuiCol_Text, kMuted);
-        ImGui::TextWrapped("Controller: hold crouch (left stick click) to open; a tap still crouches. Press it once to close. "
+        ImGui::TextWrapped("%s", T("Controller: hold crouch (left stick click) to open; a tap still crouches. Press it once to close. "
                            "L1 / R1 switch pages, L2 / R2 switch tabs inside a page. D-pad or left stick to move, right stick to "
-                           "scroll, A to press, left / right to change a slider, B to back out.");
-        ImGui::TextWrapped("Keyboard: Insert or Home to open or close; arrow keys, Space, Escape.");
-        ImGui::TextWrapped("While the menu is open the game gets no controller, keyboard or mouse input.");
+                           "scroll, A to press, left / right to change a slider, B to back out."));
+        ImGui::TextWrapped("%s", T("Keyboard: Insert or Home to open or close; arrow keys, Space, Escape."));
+        ImGui::TextWrapped("%s", T("While the menu is open the game gets no controller, keyboard or mouse input."));
         ImGui::PopStyleColor();
-        Section("Cheats");
+        Section(T("Cheats"));
         std::vector<std::string> on = ActiveCheats();
         ImGui::PushStyleColor(ImGuiCol_Text, kMuted);
-        ImGui::TextWrapped("Cheats you leave on are remembered and switched back on next time, once you've loaded in.");
+        ImGui::TextWrapped("%s", T("Cheats you leave on are remembered and switched back on next time, once you've loaded in."));
         ImGui::PopStyleColor();
-        if (on.empty()) ImGui::TextDisabled("Nothing is on right now.");
+        if (on.empty()) ImGui::TextDisabled("%s", T("Nothing is on right now."));
         else {
             std::string joined;
-            for (const std::string& s : on) joined += (joined.empty() ? "" : ", ") + s;
+            for (const std::string& s : on) joined += (joined.empty() ? "" : ", ") + std::string(T(s.c_str()));
             ImGui::PushTextWrapPos(0);
-            ImGui::TextColored(kAccent, "On: %s", joined.c_str());
+            ImGui::TextColored(kAccent, T("On: %s"), joined.c_str());
             ImGui::PopTextWrapPos();
         }
         ImGui::BeginDisabled(on.empty());
-        if (ImGui::Button("Turn off every cheat")) TurnOffAllCheats();
+        if (ImGui::Button(TId("Turn off every cheat", "turn_off_cheats").c_str())) TurnOffAllCheats();
         ImGui::EndDisabled();
-        Section("Reset");
-        if (ImGui::Button("Reset all menu settings")) {
+        Section(T("Reset"));
+        if (ImGui::Button(TId("Reset all menu settings", "reset_menu_settings").c_str())) {
             int page = g_set.page;
             g_set = MenuSettings();
             g_set.page = page;
@@ -4941,20 +4991,20 @@ static void DrawHud(unsigned width, unsigned height) {
 }
 
 static void OverlaysPanel() {
-    Section("Overlays");
-    ImGui::Checkbox("Show weapon durability in the pause menu", &g_hudDurability);
+    Section(T("Overlays"));
+    ImGui::Checkbox(TId("Show weapon durability in the pause menu", "hud_dur").c_str(), &g_hudDurability);
     if (g_hudDurability) {
         ImGui::Indent();
-        ImGui::RadioButton("On the items", &g_hudDurabilitySide, 0);
+        ImGui::RadioButton(TId("On the items", "hud_dur_0").c_str(), &g_hudDurabilitySide, 0);
         ImGui::SameLine();
-        ImGui::RadioButton("Panel, bottom left", &g_hudDurabilitySide, 1);
+        ImGui::RadioButton(TId("Panel, bottom left", "hud_dur_1").c_str(), &g_hudDurabilitySide, 1);
         ImGui::SameLine();
-        ImGui::RadioButton("Panel, right", &g_hudDurabilitySide, 2);
+        ImGui::RadioButton(TId("Panel, right", "hud_dur_2").c_str(), &g_hudDurabilitySide, 2);
         ImGui::Unindent();
     }
     ImGui::PushStyleColor(ImGuiCol_Text, kMuted);
-    ImGui::TextWrapped("\"On the items\" puts current / full durability next to each attack or guard number on the "
-                       "Weapons, Bows and Shields tabs; the panels list everything while the game is paused.");
+    ImGui::TextWrapped("%s", T("\"On the items\" puts current / full durability next to each attack or guard number on the "
+                       "Weapons, Bows and Shields tabs; the panels list everything while the game is paused."));
     ImGui::PopStyleColor();
 }
 
@@ -4969,7 +5019,7 @@ static void PageBar(int& page) {
     if (g_fontBold) ImGui::PushFont(g_fontBold);
     // Side padding shrinks so all the pills fit on one row (ten pages: Movement and Buffs have their own).
     float gap = 4 * st.FontScaleMain, text = 0;
-    for (int i = 0; i < kPageCount; i++) text += ImGui::CalcTextSize(kPages[i]).x;
+    for (int i = 0; i < kPageCount; i++) text += ImGui::CalcTextSize(T(kPages[i])).x;
     float padX = (ImGui::GetContentRegionAvail().x - text - gap * (kPageCount - 1)) / (2.0f * kPageCount) - 0.5f;
     padX = std::clamp(padX, 4 * st.FontScaleMain, 16 * st.FontScaleMain);
     ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 999.0f);
@@ -4990,7 +5040,7 @@ static void PageBar(int& page) {
         ImGui::PushStyleColor(ImGuiCol_ButtonHovered, on ? clear : kHover);
         ImGui::PushStyleColor(ImGuiCol_ButtonActive, on ? clear : kSel);
         ImGui::PushStyleColor(ImGuiCol_Text, Lerp4(kMuted, Rgb(0x06120e), cover));
-        if (ImGui::Button(kPages[i])) page = i;
+        if (ImGui::Button(TId(kPages[i], kPages[i]).c_str())) page = i;
         ImGui::PopStyleColor(4);
         pill.lastMin[i] = ImGui::GetItemRectMin();
         pill.lastMax[i] = ImGui::GetItemRectMax();
@@ -5048,17 +5098,17 @@ static void DrawMenuPanel(float e, bool live, float seconds, unsigned width, uns
     if (g_fontTitle) ImGui::PushFont(g_fontTitle);
     ImGui::TextColored(kText, "TotK Mod Menu");
     if (g_fontTitle) ImGui::PopFont();
-    ImGui::TextColored(kMuted, "B, crouch or Insert to close  |  L1 / R1 pages  |  L2 / R2 tabs");
+    ImGui::TextColored(kMuted, "%s", T("B, crouch or Insert to close  |  L1 / R1 pages  |  L2 / R2 tabs"));
     // After a port or game update: say plainly when the menu has switched game calls off (see gamecall.cpp).
     if (const char* problem = GameCall::Problem()) {
         ImGui::PushTextWrapPos(0);
-        ImGui::TextColored(kWarn, "Game calls are off: %s. Teleport, spawning, fly, ragdoll and the like won't work.", problem);
+        ImGui::TextColored(kWarn, T("Game calls are off: %s. Teleport, spawning, fly, ragdoll and the like won't work."), problem);
         ImGui::PopTextWrapPos();
     }
     if (MenuDataMissing()) {
         ImGui::PushTextWrapPos(0);
-        ImGui::TextColored(kWarn, "Game data not found: run setup.bat in the game folder once. Until then the item, gear, "
-                           "monster and travel lists are empty.");
+        ImGui::TextColored(kWarn, "%s", T("Game data not found: run setup.bat in the game folder once. Until then the item, gear, "
+                           "monster and travel lists are empty."));
         ImGui::PopTextWrapPos();
     }
     ImGui::SetCursorScreenPos(ImVec2(ImGui::GetCursorScreenPos().x, wp.y + headerH + 14 * sc));

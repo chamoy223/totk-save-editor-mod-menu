@@ -23,7 +23,7 @@ sealed class UpdateCheckForm : Form
 
     public UpdateCheckForm()
     {
-        Text = "Check for updates";
+        Text = I18n.T("Check for updates");
         Font = Theme.Body;
         BackColor = Theme.Bg;
         ForeColor = Theme.Text;
@@ -39,10 +39,10 @@ sealed class UpdateCheckForm : Form
         var body = new Panel { Dock = DockStyle.Fill, Padding = new Padding(20, 16, 20, 12) };
         body.Controls.Add(card);
 
-        download = Theme.Button("Open download page", () => Open(releasePage), primary: true);
-        again = Theme.Button("Check again", () => _ = Run());
+        download = Theme.Button(I18n.T("Open download page"), () => Open(releasePage), primary: true);
+        again = Theme.Button(I18n.T("Check again"), () => _ = Run());
         var bar = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 52, FlowDirection = FlowDirection.RightToLeft, Padding = new Padding(20, 10, 12, 0), BackColor = Theme.Panel };
-        bar.Controls.AddRange(new Control[] { Theme.Button("Close", Close), again, download });
+        bar.Controls.AddRange(new Control[] { Theme.Button(I18n.T("Close"), Close), again, download });
 
         Controls.Add(body);
         Controls.Add(bar);
@@ -67,34 +67,34 @@ sealed class UpdateCheckForm : Form
     {
         again.Enabled = false;
         box.Clear();
-        if (game == null) { Line("Couldn't find totk.exe in the folders above the app.", Theme.Warn); again.Enabled = true; return; }
+        if (game == null) { Line(I18n.T("Couldn't find totk.exe in the folders above the app."), Theme.Warn); again.Enabled = true; return; }
 
-        Line("PC port (the recompile)", Theme.Accent, bold: true);
+        Line(I18n.T("PC port (the recompile)"), Theme.Accent, bold: true);
         string? installed = InstalledPort();
-        Line("  Installed: " + (installed ?? "unknown (no totk-install.json)"));
-        var latest = Placeholder("  Latest:    checking GitHub…");
+        Line(I18n.Tf("  Installed: {0}", installed ?? I18n.T("unknown (no totk-install.json)")));
+        var latest = Placeholder(I18n.T("  Latest:    checking GitHub…"));
         var (tag, date, url, error) = await LatestPort();
-        Replace(latest, error != null ? "  Latest:    couldn't check (" + error + ")"
-                                      : $"  Latest:    {tag!.TrimStart('v')}, released {date:MMM d, yyyy}");
+        Replace(latest, error != null ? I18n.Tf("  Latest:    couldn't check ({0})", error)
+                                      : I18n.Tf("  Latest:    {0}, released {1}", tag!.TrimStart('v'), date.ToString("MMM d, yyyy")));
         if (url != null) releasePage = url;
         if (error == null && installed != null)
         {
             if (Newer(tag!, installed))
             {
-                Line($"  A new version is out. Download TotK-Setup-{tag!.TrimStart('v')}-windows.zip (\"Open download page\"),", Theme.Warn);
-                Line("  close the game and run its installer on your game folder. It keeps your game files, saves and", Theme.Warn);
-                Line("  totk.ini. Then click \"Check again\" to see if the mod menu works with it.", Theme.Warn);
+                Line(I18n.Tf("  A new version is out. Download TotK-Setup-{0}-windows.zip (\"Open download page\"),", tag!.TrimStart('v')), Theme.Warn);
+                Line(I18n.T("  close the game and run its installer on your game folder. It keeps your game files, saves and"), Theme.Warn);
+                Line(I18n.T("  totk.ini. Then click \"Check again\" to see if the mod menu works with it."), Theme.Warn);
             }
-            else Line("  Up to date.", Theme.Accent);
+            else Line(I18n.T("  Up to date."), Theme.Accent);
         }
 
         Line("");
-        Line("Mod menu with this totk.exe", Theme.Accent, bold: true);
+        Line(I18n.T("Mod menu with this totk.exe"), Theme.Accent, bold: true);
         string tool = Path.Combine(game, "Mod Menu", "check_update.exe");
-        if (!File.Exists(tool)) Line("  Mod Menu\\check_update.exe wasn't found.", Theme.Warn);
+        if (!File.Exists(tool)) Line(I18n.T("  Mod Menu\\check_update.exe wasn't found."), Theme.Warn);
         else
         {
-            var checking = Placeholder("  Checking…");
+            var checking = Placeholder(I18n.T("  Checking…"));
             var (output, exit) = await Task.Run(() => RunCheck(tool, Path.Combine(game, "totk.exe")));
             Replace(checking, null);
             var lines = output.Replace("\r", "").Split('\n').Select(l => l.TrimEnd())
@@ -107,7 +107,7 @@ sealed class UpdateCheckForm : Form
                         : l.TrimStart().StartsWith("(") ? Theme.Muted : Theme.Text;
                 Line("  " + l, c);
             }
-            if (exit < 0) Line("  The check didn't finish.", Theme.Warn);
+            if (exit < 0) Line(I18n.T("  The check didn't finish."), Theme.Warn);
         }
         box.SelectionStart = 0;
         box.ScrollToCaret();
@@ -191,6 +191,6 @@ sealed class UpdateCheckForm : Form
             if (!p.WaitForExit(60000)) { try { p.Kill(); } catch { } return (outTask.IsCompleted ? outTask.Result : "", -1); }
             return (outTask.Result + errTask.Result, p.ExitCode);
         }
-        catch (Exception e) { return ("FAIL couldn't run check_update.exe: " + e.Message, 1); }
+        catch (Exception e) { return (I18n.Tf("FAIL couldn't run check_update.exe: {0}", e.Message), 1); }
     }
 }

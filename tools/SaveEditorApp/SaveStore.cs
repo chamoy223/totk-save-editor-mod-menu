@@ -65,11 +65,11 @@ sealed class SaveStore
     public static string? StartWithModMenu()
     {
         var game = GameDir();
-        if (game == null) return "Couldn't find totk.exe in the folders above the app.";
+        if (game == null) return I18n.T("Couldn't find totk.exe in the folders above the app.");
         var layer = System.IO.Path.Combine(game, "Mod Menu");
         if (!File.Exists(System.IO.Path.Combine(layer, "VK_LAYER_TOTK_mod_menu.json")) || !File.Exists(System.IO.Path.Combine(layer, "totk_mod_menu.dll")))
-            return @"The mod menu isn't built yet (totk\Mod Menu\totk_mod_menu.dll). Run tools\ModMenu\build.ps1.";
-        if (GameRunning()) return "The game is already running. Close it first, then start it from here.";
+            return I18n.T(@"The mod menu isn't built yet (totk\Mod Menu\totk_mod_menu.dll). Run tools\ModMenu\build.ps1.");
+        if (GameRunning()) return I18n.T("The game is already running. Close it first, then start it from here.");
         // A build made while the game was running waits next to the DLL in use.
         var next = System.IO.Path.Combine(layer, "totk_mod_menu.next.dll");
         if (File.Exists(next)) File.Move(next, System.IO.Path.Combine(layer, "totk_mod_menu.dll"), overwrite: true);
@@ -94,7 +94,7 @@ sealed class SaveStore
     // Returns the backup's file name.
     public static string Write(Slot slot, byte[] bytes)
     {
-        if (GameRunning()) throw new InvalidOperationException("The game is running. Close it first: it overwrites the save when it saves.");
+        if (GameRunning()) throw new InvalidOperationException(I18n.T("The game is running. Close it first: it overwrites the save when it saves."));
         var dir = System.IO.Path.GetDirectoryName(slot.Path)!;
         var ts = DateTime.Now.ToString("yyyyMMdd-HHmmss");
         var backup = "progress.sav.bak-" + ts;

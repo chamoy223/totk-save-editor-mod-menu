@@ -1,21 +1,34 @@
+param([string]$Lang = $env:TOTK_GAME_LANG)
 $ErrorActionPreference = 'Stop'
+if (-not $Lang) { $Lang = 'USen' }
 $scratch = Join-Path (Split-Path $PSScriptRoot) "extracted"   # outputs go here; TotkText.cs sits next to this script
 $game = Split-Path $PSScriptRoot   # the game folder (tools\ sits inside it)
 Add-Type -Path "$PSScriptRoot\TotkText.cs"
 [TotkText]::Init('C:\Program Files\Git\mingw64\bin\libzstd.dll')
 
 $idx = [IO.File]::ReadAllText("$game\romfs\index.json")
-function Get-Entry($pattern) {
+function Try-GetEntry($pattern) {
     $m = [regex]::Match($idx, '"path":\s*"(' + $pattern + ')",\s*"offset":\s*(\d+),\s*"size":\s*(\d+)')
-    if (-not $m.Success) { throw "not in index: $pattern" }
+    if (-not $m.Success) { return $null }
     [pscustomobject]@{ Path = $m.Groups[1].Value; Off = [long]$m.Groups[2].Value; Size = [int]$m.Groups[3].Value }
+}
+function Get-Entry($pattern) {
+    $e = Try-GetEntry $pattern
+    if (-not $e) { throw "not in index: $pattern" }
+    $e
 }
 function Read-Entry($e) { [TotkText]::ReadRomfs("$game\romfs\romfs.bin", $e.Off, $e.Size) }
 
 $dic = Get-Entry 'Pack/ZsDic\.pack\.zs'
 [TotkText]::LoadDicts((Read-Entry $dic))
 
-$usen = Get-Entry 'Mals/USen\.Product\.\d+\.sarc\.zs'
+$usen = Try-GetEntry "Mals/$([regex]::Escape($Lang))\.Product\.\d+\.sarc\.zs"
+if (-not $usen -and $Lang -ne 'USen') {
+    Write-Host "Language pack '$Lang' not found in romfs; falling back to USen." -ForegroundColor Yellow
+    $usen = Get-Entry 'Mals/USen\.Product\.\d+\.sarc\.zs'
+} elseif (-not $usen) {
+    $usen = Get-Entry 'Mals/USen\.Product\.\d+\.sarc\.zs'
+}
 "text archive: $($usen.Path)"
 $sarc = [TotkText]::Sarc([TotkText]::Zstd((Read-Entry $usen)))
 $out = New-Object Collections.Generic.List[string]

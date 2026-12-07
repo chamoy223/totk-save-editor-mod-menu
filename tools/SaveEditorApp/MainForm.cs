@@ -4,9 +4,13 @@ sealed class MainForm : Form
 {
     readonly SaveStore store = new();
     readonly ComboBox slotBox = Theme.Combo();
-    readonly Button saveBtn;
+    readonly ComboBox langBox = Theme.Combo();
+    readonly Button saveBtn, folderBtn, updateBtn, playBtn;
+    readonly Label appTitleLabel, subtitleLabel, slotLabel, bannerText, warnLabel;
     readonly Panel gameBanner = new();  // shown while totk.exe runs (saving is refused then)
-    readonly Label status = Theme.Label("No save loaded", Theme.Muted, Theme.Small);
+    readonly Label status = Theme.Label("", Theme.Muted, Theme.Small);
+    string? emptyKey;
+    object[] emptyArgs = Array.Empty<object>();
     readonly ListBox nav = new()
     {
         Dock = DockStyle.Fill, BorderStyle = BorderStyle.None, DrawMode = DrawMode.OwnerDrawFixed, ItemHeight = 44,
@@ -36,19 +40,19 @@ sealed class MainForm : Form
         save = null; slot = null; shownSlot = -1; current = null;
         pages.Clear(); nav.Items.Clear();
         SetDirty(false);
-        Empty(why + ", so no save is open. Close the game and its newest save opens here.");
+        Empty("{0}, so no save is open. Close the game and its newest save opens here.", I18n.T(why));
         pageTitle.Text = "";
-        status.Text = why + ": save closed";
+        status.Text = I18n.Tf("{0}: save closed", I18n.T(why));
     }
 
     record SlotItem(SaveStore.Slot Slot, bool Newest)
     {
-        public override string ToString() => $"{Slot.Label}  ·  {Slot.Modified:MMM d, h:mm tt}{(Newest ? "  (newest)" : "")}";
+        public override string ToString() => $"{Slot.Label}  ·  {Slot.Modified:MMM d, h:mm tt}{(Newest ? "  " + I18n.T("(newest)") : "")}";
     }
 
     public MainForm()
     {
-        Text = "TotK Save Editor";
+        Text = I18n.T("TotK Save Editor");
         Font = Theme.Body;
         BackColor = Theme.Bg;
         ForeColor = Theme.Text;
@@ -56,33 +60,50 @@ sealed class MainForm : Form
         MinimumSize = new Size(980, 600);
         StartPosition = FormStartPosition.CenterScreen;
         try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
-        saveBtn = Theme.Button("Save changes", SaveNow, primary: true);
+        saveBtn = Theme.Button(I18n.T("Save changes"), SaveNow, primary: true);
         saveBtn.Enabled = false;
+        folderBtn = Theme.Button(I18n.T("Change folder…"), PickFolder);
+        updateBtn = Theme.Button(I18n.T("Check for updates"), CheckUpdates);
+        playBtn = Theme.Button(I18n.T("▶  Play with mod menu"), PlayWithMenu);
 
-        // Header: app name on the left; slot picker, folder and save on the right.
+        // Header: app name on the left; slot picker, folder, language and save on the right.
         var header = new TableLayoutPanel { Dock = DockStyle.Top, Height = 72, BackColor = Theme.Panel, ColumnCount = 3, Padding = new Padding(20, 0, 16, 0) };
         header.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         header.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         header.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         var titles = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, AutoSize = true, Anchor = AnchorStyles.Left, WrapContents = false };
-        titles.Controls.Add(Theme.Label("TotK Save Editor", Theme.Text, Theme.AppTitle));
-        titles.Controls.Add(Theme.Label("Tears of the Kingdom · v1.4.3 saves", Theme.Muted, Theme.Small));
+        appTitleLabel = Theme.Label(I18n.T("TotK Save Editor"), Theme.Text, Theme.AppTitle);
+        subtitleLabel = Theme.Label(I18n.T("Tears of the Kingdom · v1.4.3 saves"), Theme.Muted, Theme.Small);
+        titles.Controls.Add(appTitleLabel);
+        titles.Controls.Add(subtitleLabel);
         var right = new FlowLayoutPanel { AutoSize = true, Anchor = AnchorStyles.Right, WrapContents = false };
-        slotBox.Width = 300;
+        slotBox.Width = 280;
         slotBox.Margin = new Padding(0, 4, 10, 0);
-        var slotLabel = Theme.Label("Save slot", Theme.Muted, Theme.Small);
+        slotLabel = Theme.Label(I18n.T("Save slot"), Theme.Muted, Theme.Small);
         slotLabel.Margin = new Padding(0, 8, 8, 0);
-        right.Controls.AddRange(new Control[] { slotLabel, slotBox, Theme.Button("Change folder…", PickFolder), saveBtn,
-            Theme.Button("Check for updates", CheckUpdates), Theme.Button("▶  Play with mod menu", PlayWithMenu) });
+        langBox.Width = 116;
+        langBox.Margin = new Padding(0, 4, 8, 0);
+        foreach (var l in I18n.Languages) langBox.Items.Add(l);
+        langBox.DisplayMember = nameof(I18n.LangInfo.Name);
+        langBox.SelectedIndex = Math.Max(0, I18n.Languages.FindIndex(l => l.Code.Equals(I18n.CurrentCode, StringComparison.OrdinalIgnoreCase)));
+        langBox.SelectedIndexChanged += (_, _) =>
+        {
+            if (switching || langBox.SelectedItem is not I18n.LangInfo li) return;
+            if (li.Code == I18n.CurrentCode) return;
+            I18n.SetLang(li.Code);
+            ApplyLanguage();
+        };
+        right.Controls.AddRange(new Control[] { slotLabel, slotBox, folderBtn, saveBtn, updateBtn, playBtn, langBox });
         header.Controls.Add(titles, 0, 0);
         header.Controls.Add(right, 2, 0);
 
         var footer = new Panel { Dock = DockStyle.Bottom, Height = 32, BackColor = Theme.Panel, Padding = new Padding(20, 0, 20, 0) };
+        status.Text = I18n.T("No save loaded");
         status.Dock = DockStyle.Left; status.AutoSize = false; status.Width = 700; status.TextAlign = ContentAlignment.MiddleLeft;
-        var warn = Theme.Label("Close the game before saving: it overwrites the save when it saves.", Theme.Warn, Theme.Small);
-        warn.Dock = DockStyle.Right; warn.AutoSize = false; warn.Width = 480; warn.TextAlign = ContentAlignment.MiddleRight;
+        warnLabel = Theme.Label(I18n.T("Close the game before saving: it overwrites the save when it saves."), Theme.Warn, Theme.Small);
+        warnLabel.Dock = DockStyle.Right; warnLabel.AutoSize = false; warnLabel.Width = 480; warnLabel.TextAlign = ContentAlignment.MiddleRight;
         footer.Controls.Add(status);
-        footer.Controls.Add(warn);
+        footer.Controls.Add(warnLabel);
 
         var sidebar = new Panel { Dock = DockStyle.Left, Width = 230, BackColor = Theme.Panel, Padding = new Padding(0, 12, 0, 0) };
         sidebar.Controls.Add(nav);
@@ -103,8 +124,8 @@ sealed class MainForm : Form
         gameBanner.Height = 36;
         gameBanner.BackColor = Color.FromArgb(58, 46, 16);
         gameBanner.Padding = new Padding(20, 0, 20, 0);
-        var bannerText = Theme.Label("The game is running. Changes here can't be saved until you close it (the game overwrites " +
-            "the save when it saves). For live changes use the mod menu in-game: Rupees, Items, Gear…", Theme.Warn, Theme.Small);
+        bannerText = Theme.Label(I18n.T("The game is running. Changes here can't be saved until you close it (the game overwrites " +
+            "the save when it saves). For live changes use the mod menu in-game: Rupees, Items, Gear…"), Theme.Warn, Theme.Small);
         bannerText.Dock = DockStyle.Fill; bannerText.AutoSize = false; bannerText.TextAlign = ContentAlignment.MiddleLeft;
         gameBanner.Controls.Add(bannerText);
         gameBanner.Visible = SaveStore.GameRunning();
@@ -124,7 +145,7 @@ sealed class MainForm : Form
             {
                 gameWasRunning = running;
                 if (running) UnloadSave("The game started");
-                else { slotBox.Enabled = true; LoadSlots(); status.Text = "The game closed: opened its newest save"; }
+                else { slotBox.Enabled = true; LoadSlots(); status.Text = I18n.T("The game closed: opened its newest save"); }
             }
         };
         gameWatch.Start();
@@ -143,16 +164,45 @@ sealed class MainForm : Form
             if (gameWasRunning) UnloadSave("The game is running");
             if (GameData.Missing != null) Info(GameData.Missing);  // setup.bat not run yet
         };
-        FormClosing += (_, e) => { if (dirty && !Confirm("You have unsaved changes. Close anyway?")) e.Cancel = true; };
+        FormClosing += (_, e) => { if (dirty && !Confirm(I18n.T("You have unsaved changes. Close anyway?"))) e.Cancel = true; };
+    }
+
+    void ApplyLanguage()
+    {
+        Text = I18n.T("TotK Save Editor");
+        appTitleLabel.Text = I18n.T("TotK Save Editor");
+        subtitleLabel.Text = I18n.T("Tears of the Kingdom · v1.4.3 saves");
+        slotLabel.Text = I18n.T("Save slot");
+        folderBtn.Text = I18n.T("Change folder…");
+        saveBtn.Text = I18n.T("Save changes");
+        updateBtn.Text = I18n.T("Check for updates");
+        playBtn.Text = I18n.T("▶  Play with mod menu");
+        warnLabel.Text = I18n.T("Close the game before saving: it overwrites the save when it saves.");
+        bannerText.Text = I18n.T("The game is running. Changes here can't be saved until you close it (the game overwrites " +
+            "the save when it saves). For live changes use the mod menu in-game: Rupees, Items, Gear…");
+        if (slotBox.Items.Count > 0)
+        {
+            switching = true;
+            int idx = slotBox.SelectedIndex;
+            var items = slotBox.Items.Cast<object>().ToArray();
+            slotBox.Items.Clear();
+            slotBox.Items.AddRange(items);
+            slotBox.SelectedIndex = idx;
+            switching = false;
+        }
+        if (save != null) BuildPages();
+        else if (emptyKey != null) Empty(emptyKey, emptyArgs);
     }
 
     static Panel Line(DockStyle dock) => new() { Dock = dock, BackColor = Theme.Line, Width = 1, Height = 1 };
 
-    void Empty(string text)
+    void Empty(string key, params object[] args)
     {
+        emptyKey = key;
+        emptyArgs = args;
         pageTitle.Text = "";
         host.Controls.Clear();
-        var l = Theme.Label(text, Theme.Muted);
+        var l = Theme.Label(args.Length > 0 ? I18n.Tf(key, args) : I18n.T(key), Theme.Muted);
         l.Location = new Point(4, 8);
         host.Controls.Add(l);
     }
@@ -181,20 +231,20 @@ sealed class MainForm : Form
         var keep = current?.Key;
         pages.Clear();
         var s = save!;
-        pages.Add(new("Player", "Player", () => "", PlayerPage));
+        pages.Add(new("Player", I18n.T("Player"), () => "", PlayerPage));
         if (Inventory.HasTowers(s))
-            pages.Add(new("Towers", "Skyview Towers", () => $"{Enumerable.Range(1, 15).Count(n => Inventory.TowerOn(s, n))}/15", TowersPage));
+            pages.Add(new("Towers", I18n.T("Skyview Towers"), () => $"{Enumerable.Range(1, 15).Count(n => Inventory.TowerOn(s, n))}/15", TowersPage));
         foreach (var p in new[] { "Material", "SpecialParts", "KeyItem", "Arrow", "Food" })
         {
             var items = Inventory.Items(s, p);
             if (items != null && (items.Count > 0 || GameData.Catalog.ContainsKey(p) || p == "KeyItem"))
-                pages.Add(new(p, Inventory.Titles[p], () => Inventory.Items(s, p)!.Count.ToString(), h => StackPage(h, p)));
+                pages.Add(new(p, I18n.T(Inventory.Titles[p]), () => Inventory.Items(s, p)!.Count.ToString(), h => StackPage(h, p)));
         }
         foreach (var p in Inventory.GearPouches)
             if (Inventory.Items(s, p) != null)
-                pages.Add(new(p, Inventory.Titles[p], () => $"{Inventory.Items(s, p)!.Count}/{Inventory.Capacity(s, p)}", h => GearPage(h, p)));
+                pages.Add(new(p, I18n.T(Inventory.Titles[p]), () => $"{Inventory.Items(s, p)!.Count}/{Inventory.Capacity(s, p)}", h => GearPage(h, p)));
         if (Inventory.Items(s, "Armor") != null)
-            pages.Add(new("Armor", "Armor", () => Inventory.Items(s, "Armor")!.Count.ToString(), ArmorPage));
+            pages.Add(new("Armor", I18n.T("Armor"), () => Inventory.Items(s, "Armor")!.Count.ToString(), ArmorPage));
 
         nav.BeginUpdate();
         nav.Items.Clear();
@@ -230,7 +280,7 @@ sealed class MainForm : Form
         {
             pages.Clear(); nav.Items.Clear(); save = null;
             Empty(@"No saves found. Click ""Change folder…"" and pick totk\profile\save\<long id> (the folder with slot_00, slot_01…).");
-            status.Text = "No saves found";
+            status.Text = I18n.T("No saves found");
             return;
         }
         slotBox.SelectedIndex = 0;
@@ -239,7 +289,7 @@ sealed class MainForm : Form
     void SlotChanged()
     {
         if (switching || slotBox.SelectedIndex == shownSlot) return;
-        if (dirty && !Confirm("Discard unsaved changes?"))
+        if (dirty && !Confirm(I18n.T("Discard unsaved changes?")))
         {
             switching = true; slotBox.SelectedIndex = shownSlot; switching = false;
             return;
@@ -251,10 +301,10 @@ sealed class MainForm : Form
             slot = item.Slot;
             shownSlot = slotBox.SelectedIndex;
             SetDirty(false);
-            status.Text = $"Loaded {slot.Label}";
+            status.Text = I18n.Tf("Loaded {0}", slot.Label);
             BuildPages();
         }
-        catch (Exception ex) { Error("Couldn't open the save: " + ex.Message); }
+        catch (Exception ex) { Error(I18n.Tf("Couldn't open the save: {0}", ex.Message)); }
     }
 
     void CheckUpdates()
@@ -267,7 +317,7 @@ sealed class MainForm : Form
     {
         if (dirty)
         {
-            var a = MessageBox.Show(this, "Save your changes before starting the game?", Text, MessageBoxButtons.YesNoCancel, MessageBoxIcon.Question);
+            var a = MessageBox.Show(this, I18n.T("Save your changes before starting the game?"), Text, MessageBoxButtons.YesNoCancel, MessageBoxIcon.Question);
             if (a == DialogResult.Cancel) return;
             if (a == DialogResult.Yes) { SaveNow(); if (dirty) return; }
         }
@@ -275,16 +325,16 @@ sealed class MainForm : Form
         if (err != null) { Error(err); return; }
         gameWasRunning = true;
         UnloadSave("The game started");
-        status.Text = "Game started with the mod menu: hold crouch or press Insert in-game to open it";
+        status.Text = I18n.T("Game started with the mod menu: hold crouch or press Insert in-game to open it");
     }
 
     void PickFolder()
     {
-        if (dirty && !Confirm("Discard unsaved changes?")) return;
-        using var dlg = new FolderBrowserDialog { Description = @"Pick totk\profile\save\<long id> (the folder that contains slot_00, slot_01…)", UseDescriptionForTitle = true };
+        if (dirty && !Confirm(I18n.T("Discard unsaved changes?"))) return;
+        using var dlg = new FolderBrowserDialog { Description = I18n.T(@"Pick totk\profile\save\<long id> (the folder that contains slot_00, slot_01…)"), UseDescriptionForTitle = true };
         if (store.Root != null) dlg.InitialDirectory = store.Root;
         if (dlg.ShowDialog(this) != DialogResult.OK) return;
-        if (!store.SetRoot(dlg.SelectedPath)) { Error("That folder has no slot_XX folders with a progress.sav."); return; }
+        if (!store.SetRoot(dlg.SelectedPath)) { Error(I18n.T("That folder has no slot_XX folders with a progress.sav.")); return; }
         SetDirty(false);
         LoadSlots();
     }
@@ -292,28 +342,29 @@ sealed class MainForm : Form
     void SaveNow()
     {
         if (save == null || slot == null) return;
-        if (SaveStore.GameRunning()) { Error("The game is running. Close it first: it overwrites the save when it saves."); return; }
+        if (SaveStore.GameRunning()) { Error(I18n.T("The game is running. Close it first: it overwrites the save when it saves.")); return; }
         // The game continues from its newest save. If it saved to another slot after this one was loaded (e.g. while
         // the editor was open), changes here only show when this slot is loaded from the game's Load menu.
         var newer = store.Slots().FirstOrDefault(s => s.Path != slot.Path && s.Modified > slot.Modified);
-        if (newer != null && !Confirm($"The game has a newer save: {newer.Label} ({newer.Modified:MMM d, h:mm tt}). It will continue from " +
-                $"that one, so these changes to {slot.Label} only show if you load {slot.Label} from the game's Load menu.\n\n" +
-                $"Save to {slot.Label} anyway? (To edit the newest save instead, pick {newer.Label} at the top; unsaved changes here are lost.)"))
+        if (newer != null && !Confirm(I18n.Tf("The game has a newer save: {0} ({1}). It will continue from " +
+                "that one, so these changes to {2} only show if you load {2} from the game's Load menu.\n\n" +
+                "Save to {2} anyway? (To edit the newest save instead, pick {0} at the top; unsaved changes here are lost.)",
+                newer.Label, newer.Modified.ToString("MMM d, h:mm tt"), slot.Label)))
             return;
         try
         {
             var backup = SaveStore.Write(slot, save.Bytes);
             SetDirty(false);
-            status.Text = "Saved. Backup: " + backup;
+            status.Text = I18n.Tf("Saved. Backup: {0}", backup);
         }
-        catch (Exception ex) { Error("Save failed: " + ex.Message); }
+        catch (Exception ex) { Error(I18n.Tf("Save failed: {0}", ex.Message)); }
     }
 
     void SetDirty(bool d)
     {
         dirty = d;
         saveBtn.Enabled = d && !SaveStore.GameRunning();
-        if (d) status.Text = "Unsaved changes";
+        if (d) status.Text = I18n.T("Unsaved changes");
     }
 
     void Changed() { SetDirty(true); nav.Invalidate(); }
@@ -452,22 +503,22 @@ sealed class MainForm : Form
             t.Controls.Add(l); t.Controls.Add(input); t.Controls.Add(h);
         }
         if (s.Has("PlayerStatus.CurrentRupee"))
-            Row("Rupees", Num(0, 999999, s.GetInt("PlayerStatus.CurrentRupee"), v => { s.SetInt("PlayerStatus.CurrentRupee", v); Changed(); }), "Up to 999,999.");
+            Row(I18n.T("Rupees"), Num(0, 999999, s.GetInt("PlayerStatus.CurrentRupee"), v => { s.SetInt("PlayerStatus.CurrentRupee", v); Changed(); }), I18n.T("Up to 999,999."));
         if (s.Has("PlayerStatus.MaxLife"))
-            Row("Heart containers", Num(1, 40, s.GetInt("PlayerStatus.MaxLife") / 4, v =>
+            Row(I18n.T("Heart containers"), Num(1, 40, s.GetInt("PlayerStatus.MaxLife") / 4, v =>
             {
                 s.SetInt("PlayerStatus.MaxLife", v * 4);
                 if (s.Has("PlayerStatus.Life")) s.SetInt("PlayerStatus.Life", v * 4);
                 Changed();
-            }), "Max 40. Also refills current health.");
+            }), I18n.T("Max 40. Also refills current health."));
         if (s.Has("PlayerStatus.MaxStamina"))
-            Row("Max stamina", Num(0, 3000, (decimal)Math.Round(s.GetFloat("PlayerStatus.MaxStamina")), v => { s.SetFloat("PlayerStatus.MaxStamina", v); Changed(); }),
-                "1,000 = one wheel. 3,000 is the game's max.");
+            Row(I18n.T("Max stamina"), Num(0, 3000, (decimal)Math.Round(s.GetFloat("PlayerStatus.MaxStamina")), v => { s.SetFloat("PlayerStatus.MaxStamina", v); Changed(); }),
+                I18n.T("1,000 = one wheel. 3,000 is the game's max."));
         if (s.Has("PlayerStatus.MaxEnergy"))
         {
             var e = (decimal)Math.Round(s.GetFloat("PlayerStatus.MaxEnergy"));
-            Row("Max Zonai battery", Num(0, 48000, e, v => { s.SetFloat("PlayerStatus.MaxEnergy", v); Changed(); }),
-                $"Raw value. Yours is {e:N0}; raise it in steps the size of the game's upgrades.");
+            Row(I18n.T("Max Zonai battery"), Num(0, 48000, e, v => { s.SetFloat("PlayerStatus.MaxEnergy", v); Changed(); }),
+                I18n.Tf("Raw value. Yours is {0}; raise it in steps the size of the game's upgrades.", e.ToString("N0")));
         }
         card.Controls.Add(t);
         Stack(host, new Panel { Dock = DockStyle.Fill, BackColor = Theme.Bg }, card);
@@ -499,9 +550,9 @@ sealed class MainForm : Form
                 e.Graphics.DrawLines(pen, new[] { new Point(box.X + 4, box.Y + 9), new Point(box.X + 8, box.Y + 13), new Point(box.X + 14, box.Y + 5) });
             }
             else { using var pen = new Pen(Theme.Muted, 1.5f); e.Graphics.DrawRectangle(pen, box); }
-            TextRenderer.DrawText(e.Graphics, Inventory.Towers[e.Index] + " Skyview Tower", Theme.Body, new Rectangle(r.X + 48, r.Y, r.Width - 260, r.Height),
+            TextRenderer.DrawText(e.Graphics, I18n.Tf("{0} Skyview Tower", I18n.T(Inventory.Towers[e.Index])), Theme.Body, new Rectangle(r.X + 48, r.Y, r.Width - 260, r.Height),
                 on ? Theme.Text : Theme.Muted, TextFormatFlags.VerticalCenter | TextFormatFlags.Left);
-            var state = n == 1 && on ? "Activated · story" : on ? "Activated" : "Not activated";
+            var state = n == 1 && on ? I18n.T("Activated · story") : on ? I18n.T("Activated") : I18n.T("Not activated");
             TextRenderer.DrawText(e.Graphics, state, Theme.Small, new Rectangle(r.Right - 200, r.Y, 184, r.Height),
                 on ? Theme.Accent : Theme.Muted, TextFormatFlags.VerticalCenter | TextFormatFlags.Right);
         };
@@ -511,7 +562,7 @@ sealed class MainForm : Form
             if (i < 0) return;
             int n = i + 1;
             bool on = Inventory.TowerOn(s, n);
-            if (n == 1 && on) { Info("Lookout Landing is part of the story and can't be turned off."); return; }
+            if (n == 1 && on) { Info(I18n.T("Lookout Landing is part of the story and can't be turned off.")); return; }
             Inventory.SetTower(s, n, !on);
             Changed();
             list.Invalidate(list.GetItemRectangle(i));
@@ -521,10 +572,10 @@ sealed class MainForm : Form
         var card = new Card { Dock = DockStyle.Fill, Padding = new Padding(1) };
         card.Controls.Add(list);
         Stack(host, card,
-            Bar(Theme.Button("Activate all", () => { for (int n = 1; n <= 15; n++) Inventory.SetTower(s, n, true); Changed(); Refresh(host); }),
-                BarLabel("Click a tower to turn it on or off.")),
-            Note("Activating sets a tower as activated, open and discovered: the same three flags the game sets. The tower's own side quest " +
-                "(repairs, obstacles, people) isn't marked done, so locals may still talk as if it's broken. Turning a tower off keeps its name discovered."));
+            Bar(Theme.Button(I18n.T("Activate all"), () => { for (int n = 1; n <= 15; n++) Inventory.SetTower(s, n, true); Changed(); Refresh(host); }),
+                BarLabel(I18n.T("Click a tower to turn it on or off."))),
+            Note(I18n.T("Activating sets a tower as activated, open and discovered: the same three flags the game sets. The tower's own side quest " +
+                "(repairs, obstacles, people) isn't marked done, so locals may still talk as if it's broken. Turning a tower off keeps its name discovered.")));
     }
 
     // ---------- Stackable pouches ----------
@@ -535,7 +586,7 @@ sealed class MainForm : Form
         var countKey = Inventory.CountKey(p);
 
         var g = Grid();
-        g.Columns.AddRange(TextCol("item", "ITEM", 45), TextCol("id", "ID", 40), TextCol("amount", "AMOUNT", 15, readOnly: false));
+        g.Columns.AddRange(TextCol("item", I18n.T("ITEM"), 45), TextCol("id", I18n.T("ID"), 40), TextCol("amount", I18n.T("AMOUNT"), 15, readOnly: false));
         g.Columns["amount"]!.DefaultCellStyle.ForeColor = Theme.Accent;
         foreach (var (slotNo, id) in items)
         {
@@ -543,7 +594,7 @@ sealed class MainForm : Form
             int r = g.Rows.Add(GameData.Name(id), id, amount);
             g.Rows[r].Tag = new RowTag(slotNo, id);
             g.Rows[r].Cells["id"].Style.ForeColor = Theme.Muted;
-            if (amount < 0) Lock(g.Rows[r].Cells["amount"], "not stackable");
+            if (amount < 0) Lock(g.Rows[r].Cells["amount"], I18n.T("not stackable"));
         }
         g.CellValueChanged += (_, e) =>
         {
@@ -560,44 +611,44 @@ sealed class MainForm : Form
         {
             var pick = Picker(cat.Keys);
             var amt = Theme.Number(1, 999, 999, 80);
-            bar.AddRange(new Control[] { BarLabel("Add item"), pick, amt, Theme.Button("Add", () =>
+            bar.AddRange(new Control[] { BarLabel(I18n.T("Add item")), pick, amt, Theme.Button(I18n.T("Add"), () =>
             {
                 var id = Picked(pick);
-                if (id == null) { Error("Pick an item from the list."); return; }
+                if (id == null) { Error(I18n.T("Pick an item from the list.")); return; }
                 var err = Inventory.AddStack(s, p, id, (int)amt.Value);
                 if (err != null) { Error(err); return; }
                 Changed(); Refresh(host);
             }, primary: true) });
         }
         if (p == "Material" && items.Count > 0)
-            bar.Add(Theme.Button("Set all to 999", () =>
+            bar.Add(Theme.Button(I18n.T("Set all to 999"), () =>
             {
                 foreach (var (slotNo, _) in items) if (s.GetI(countKey, slotNo) >= 0) s.SetI(countKey, slotNo, 999);
                 Changed(); Refresh(host);
             }));
         if (p == "KeyItem" && !items.Any(x => x.Id == "Obj_KorokNuts"))
-            bar.Add(Theme.Button("Add 100 Korok Seeds", () =>
+            bar.Add(Theme.Button(I18n.T("Add 100 Korok Seeds"), () =>
             {
                 var err = Inventory.AddStack(s, p, "Obj_KorokNuts", 100);
                 if (err != null) { Error(err); return; }
                 Changed(); Refresh(host);
             }));
         if (items.Any(x => Inventory.CanRemove(p, x.Id)))
-            bar.Add(Theme.Button("Remove selected", () => RemoveSelected(host, g, p)));
+            bar.Add(Theme.Button(I18n.T("Remove selected"), () => RemoveSelected(host, g, p)));
 
         var tops = new List<Control>();
         if (bar.Count > 0) tops.Add(Bar(bar.ToArray()));
-        if (p == "KeyItem") tops.Add(Note("Key items are story items, so they can't be removed here. Korok Seeds are the ones you spend at Hestu; adding them doesn't mark Koroks as found."));
-        if (p == "Food") tops.Add(Note("Meals can be restocked here, but new meals can't be added yet."));
+        if (p == "KeyItem") tops.Add(Note(I18n.T("Key items are story items, so they can't be removed here. Korok Seeds are the ones you spend at Hestu; adding them doesn't mark Koroks as found.")));
+        if (p == "Food") tops.Add(Note(I18n.T("Meals can be restocked here, but new meals can't be added yet.")));
         Stack(host, GridCard(g), tops.ToArray());
     }
 
     void RemoveSelected(Panel host, DataGridView g, string p)
     {
         var tag = Selected(g);
-        if (tag == null) { Error("Select an item first."); return; }
-        if (!Inventory.CanRemove(p, tag.Id)) { Error("This item can't be removed."); return; }
-        if (!Confirm($"Remove {GameData.Name(tag.Id)}?")) return;
+        if (tag == null) { Error(I18n.T("Select an item first.")); return; }
+        if (!Inventory.CanRemove(p, tag.Id)) { Error(I18n.T("This item can't be removed.")); return; }
+        if (!Confirm(I18n.Tf("Remove {0}?", GameData.Name(tag.Id)))) return;
         if (p == "Armor")
         {
             var err = Inventory.RemoveArmor(save!, tag.Slot);
@@ -609,6 +660,7 @@ sealed class MainForm : Form
 
     // ---------- Weapons, bows, shields ----------
     static string[]? fuseLabels;
+    static string? fuseLang;
     static Dictionary<string, string>? fuseIdByLabel;
     static string FuseLabel(string id) => $"{(GameData.FuseParts.TryGetValue(id, out var n) ? n : GameData.Name(id))}  ({id})";
 
@@ -618,19 +670,21 @@ sealed class MainForm : Form
         var items = Inventory.Items(s, p)!;
         int cap = Inventory.Capacity(s, p);
         bool fuse = Inventory.CanFuse(p), weapon = p == "Weapon";
-        if (fuseLabels == null)
+        string noFuse = I18n.T("No fuse"), noBonus = I18n.T("No bonus");
+        if (fuseLabels == null || fuseLang != I18n.CurrentCode)
         {
             var ids = GameData.FuseParts.Keys.OrderBy(id => GameData.FuseParts[id], StringComparer.OrdinalIgnoreCase).ToList();
-            fuseLabels = new[] { "No fuse" }.Concat(ids.Select(FuseLabel)).ToArray();
+            fuseLabels = new[] { noFuse }.Concat(ids.Select(FuseLabel)).ToArray();
             fuseIdByLabel = ids.ToDictionary(FuseLabel, id => id);
-            fuseIdByLabel["No fuse"] = "";
+            fuseIdByLabel[noFuse] = "";
+            fuseLang = I18n.CurrentCode;
         }
 
         var g = Grid();
-        g.Columns.AddRange(TextCol("item", "ITEM", 24, minWidth: 170), TextCol("life", "DURABILITY", 10, readOnly: false, minWidth: 110), TextCol("full", "FULL", 6, minWidth: 60),
-            ComboCol("bonus", "BONUS", 20), TextCol("amount", "AMOUNT", 8, readOnly: false, minWidth: 90));
-        if (fuse) g.Columns.Add(ComboCol("fuse", "FUSE", 26));
-        if (weapon) g.Columns.AddRange(TextCol("fuselife", "FUSE DUR.", 9, readOnly: false, minWidth: 100), TextCol("fusecap", "MAX", 5, minWidth: 60));
+        g.Columns.AddRange(TextCol("item", I18n.T("ITEM"), 24, minWidth: 170), TextCol("life", I18n.T("DURABILITY"), 10, readOnly: false, minWidth: 110), TextCol("full", I18n.T("FULL"), 6, minWidth: 60),
+            ComboCol("bonus", I18n.T("BONUS"), 20), TextCol("amount", I18n.T("AMOUNT"), 8, readOnly: false, minWidth: 90));
+        if (fuse) g.Columns.Add(ComboCol("fuse", I18n.T("FUSE"), 26));
+        if (weapon) g.Columns.AddRange(TextCol("fuselife", I18n.T("FUSE DUR."), 9, readOnly: false, minWidth: 100), TextCol("fusecap", I18n.T("MAX"), 5, minWidth: 60));
         g.Columns["life"]!.DefaultCellStyle.ForeColor = Theme.Accent;
         g.Columns["amount"]!.DefaultCellStyle.ForeColor = Theme.Accent;
         g.Columns["full"]!.DefaultCellStyle.ForeColor = Theme.Muted;
@@ -653,9 +707,10 @@ sealed class MainForm : Form
             else
             {
                 var cell = (DataGridViewComboBoxCell)row.Cells["bonus"];
-                cell.Items.Add("No bonus");
-                foreach (var e in effects.Where(e => e.Allowed == null || e.Allowed(id) || e.Name == eff)) cell.Items.Add(e.Label);
-                string curLabel = eff == "None" ? "No bonus" : effects.FirstOrDefault(e => e.Name == eff)?.Label ?? eff;
+                cell.Items.Add(noBonus);
+                foreach (var e in effects.Where(e => e.Allowed == null || e.Allowed(id) || e.Name == eff)) cell.Items.Add(I18n.T(e.Label));
+                string? rawLabel = eff == "None" ? null : effects.FirstOrDefault(e => e.Name == eff)?.Label;
+                string curLabel = eff == "None" ? noBonus : rawLabel != null ? I18n.T(rawLabel) : eff;
                 if (!cell.Items.Contains(curLabel)) cell.Items.Add(curLabel);
                 cell.Value = curLabel;
                 if (eff == "None") { cell.Style.ForeColor = Theme.Muted; Lock(row.Cells["amount"]); }
@@ -670,7 +725,7 @@ sealed class MainForm : Form
                     var cell = (DataGridViewComboBoxCell)row.Cells["fuse"];
                     var part = Inventory.GetFuse(s, p, slotNo);
                     cell.Items.AddRange(fuseLabels!);
-                    var label = part == "" ? "No fuse" : FuseLabel(part);
+                    var label = part == "" ? noFuse : FuseLabel(part);
                     if (part != "" && !fuseIdByLabel!.ContainsKey(label)) cell.Items.Add(label);
                     cell.Value = label;
                     if (part == "") cell.Style.ForeColor = Theme.Muted;
@@ -698,7 +753,7 @@ sealed class MainForm : Form
                     break;
                 case "bonus":
                     var label = Convert.ToString(cell.Value);
-                    var name = label == "No bonus" ? "None" : effects.FirstOrDefault(x => x.Label == label)?.Name;
+                    var name = label == noBonus ? "None" : effects.FirstOrDefault(x => I18n.T(x.Label) == label)?.Name;
                     if (name != null) { Inventory.SetEffect(s, p, tag.Slot, name); Changed(); }
                     break;
                 case "amount":
@@ -719,28 +774,28 @@ sealed class MainForm : Form
         };
 
         var pick = Picker(GameData.Catalog.TryGetValue(p, out var cat) ? cat.Keys : Enumerable.Empty<string>());
-        var bar = Bar(BarLabel("Add item"), pick, Theme.Button("Add", () =>
+        var bar = Bar(BarLabel(I18n.T("Add item")), pick, Theme.Button(I18n.T("Add"), () =>
         {
             var id = Picked(pick);
-            if (id == null) { Error("Pick an item from the list."); return; }
+            if (id == null) { Error(I18n.T("Pick an item from the list.")); return; }
             var err = Inventory.AddGear(s, p, id);
             if (err != null) { Error(err); return; }
             Changed(); Refresh(host);
-        }, primary: true), Theme.Button("Duplicate selected", () =>
+        }, primary: true), Theme.Button(I18n.T("Duplicate selected"), () =>
         {
             var tag = Selected(g);
-            if (tag == null) { Error("Select an item first."); return; }
+            if (tag == null) { Error(I18n.T("Select an item first.")); return; }
             var err = Inventory.Duplicate(s, p, tag.Slot);
             if (err != null) { Error(err); return; }
             Changed(); Refresh(host);
-        }), Theme.Button("Remove selected", () => RemoveSelected(host, g, p)),
-            BarLabel($"{items.Count} of {cap} unlocked slots used", items.Count >= cap ? Theme.Warn : Theme.Muted));
+        }), Theme.Button(I18n.T("Remove selected"), () => RemoveSelected(host, g, p)),
+            BarLabel(I18n.Tf("{0} of {1} unlocked slots used", items.Count, cap), items.Count >= cap ? Theme.Warn : Theme.Muted));
 
         Stack(host, GridCard(g), bar, Note(
-            "New items come unfused at full durability. Duplicate copies an item with its bonus and fuse. Only your unlocked slots are used.\n" +
-            "Bonus: the game rolls +3 to +5 for normal bonuses and +6 to +10 for yellow (+) ones. Bonuses marked * store a guessed value and haven't been tested in-game." +
-            (weapon ? "\nFuse: what's attached. A weapon's fuse also adds extra durability, up to the Max shown; a new fuse gets the full amount."
-                : fuse ? "\nFuse: what's attached. Fusing to a shield adds no durability." : "")));
+            I18n.T("New items come unfused at full durability. Duplicate copies an item with its bonus and fuse. Only your unlocked slots are used.\n" +
+            "Bonus: the game rolls +3 to +5 for normal bonuses and +6 to +10 for yellow (+) ones. Bonuses marked * store a guessed value and haven't been tested in-game.") +
+            (weapon ? "\n" + I18n.T("Fuse: what's attached. A weapon's fuse also adds extra durability, up to the Max shown; a new fuse gets the full amount.")
+                : fuse ? "\n" + I18n.T("Fuse: what's attached. Fusing to a shield adds no durability.") : "")));
     }
 
     // ---------- Armor ----------
@@ -749,7 +804,7 @@ sealed class MainForm : Form
         var s = save!;
         var items = Inventory.Items(s, "Armor")!;
         var g = Grid();
-        g.Columns.AddRange(TextCol("item", "ITEM", 55), TextCol("id", "ID", 45));
+        g.Columns.AddRange(TextCol("item", I18n.T("ITEM"), 55), TextCol("id", I18n.T("ID"), 45));
         foreach (var (slotNo, id) in items)
         {
             int r = g.Rows.Add(GameData.Name(id), id);
@@ -757,14 +812,14 @@ sealed class MainForm : Form
             g.Rows[r].Cells["id"].Style.ForeColor = Theme.Muted;
         }
         var pick = Picker(GameData.Catalog["Armor"].Keys);
-        Stack(host, GridCard(g), Bar(BarLabel("Add item"), pick, Theme.Button("Add", () =>
+        Stack(host, GridCard(g), Bar(BarLabel(I18n.T("Add item")), pick, Theme.Button(I18n.T("Add"), () =>
         {
             var id = Picked(pick);
-            if (id == null) { Error("Pick an item from the list."); return; }
+            if (id == null) { Error(I18n.T("Pick an item from the list.")); return; }
             var err = Inventory.AddArmor(s, id);
             if (err != null) { Error(err); return; }
             Changed(); Refresh(host);
-        }, primary: true), Theme.Button("Remove selected", () => RemoveSelected(host, g, "Armor"))),
-            Note("Each upgrade level of a piece is its own item, so the list shows every level. Armor you're wearing can't be removed."));
+        }, primary: true), Theme.Button(I18n.T("Remove selected"), () => RemoveSelected(host, g, "Armor"))),
+            Note(I18n.T("Each upgrade level of a piece is its own item, so the list shows every level. Armor you're wearing can't be removed.")));
     }
 }
