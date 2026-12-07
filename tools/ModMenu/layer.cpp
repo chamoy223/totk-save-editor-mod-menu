@@ -6,6 +6,7 @@
 // image before passing the present on. The game window is subclassed for the toggle key and for menu input; while the
 // menu is open, keyboard and mouse input don't reach the game.
 #include <windows.h>
+#include <imm.h>
 #include <vulkan/vulkan.h>
 #include <vulkan/vk_layer.h>
 
@@ -156,20 +157,46 @@ static bool IsInputMessage(UINT m) {
            m == WM_MOUSEHOVER || m == WM_MOUSELEAVE || m == WM_NCMOUSEMOVE;
 }
 
+static bool IsImeMessage(UINT m) {
+    return (m >= WM_IME_STARTCOMPOSITION && m <= WM_IME_KEYLAST) ||
+           m == WM_IME_SETCONTEXT || m == WM_IME_NOTIFY || m == WM_IME_CONTROL || m == WM_IME_COMPOSITIONFULL ||
+           m == WM_IME_SELECT || m == WM_IME_CHAR || m == WM_IME_REQUEST || m == WM_IME_KEYDOWN || m == WM_IME_KEYUP;
+}
+
+static void SyncMenuIme(HWND hwnd, bool enable) {
+    static bool g_imeEnabled = false;
+    static HIMC g_savedImc = nullptr;
+    static HIMC g_menuImc = nullptr;
+    if (enable == g_imeEnabled) return;
+    g_imeEnabled = enable;
+    if (enable) {
+        HIMC cur = ImmGetContext(hwnd);
+        if (cur) { ImmReleaseContext(hwnd, cur); return; }
+        if (!g_menuImc) g_menuImc = ImmCreateContext();
+        if (g_menuImc) g_savedImc = ImmAssociateContext(hwnd, g_menuImc);
+    } else if (g_menuImc) {
+        ImmAssociateContext(hwnd, g_savedImc);
+    }
+}
+
 static LRESULT CALLBACK HookWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     if ((msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN) && (wp == VK_INSERT || wp == VK_HOME) && !(lp & (1 << 30))) {
         std::lock_guard<std::recursive_mutex> lk(g_ui);
         g_open = !g_open;
         InputSetBlocked(g_open);
+        SyncMenuIme(hwnd, g_open);
         if (g_open) ClipCursor(nullptr);
         Log("menu %s (keyboard)", g_open ? "opened" : "closed");
         return 0;
     }
+    SyncMenuIme(hwnd, g_open);
     if (g_open && g_ready) {
         {
             std::lock_guard<std::recursive_mutex> lk(g_ui);
             ImGui_ImplWin32_WndProcHandler(hwnd, msg, wp, lp);
         }
+        if (IsImeMessage(msg) || ((msg == WM_KEYDOWN || msg == WM_KEYUP) && wp == VK_PROCESSKEY))
+            return DefWindowProcW(hwnd, msg, wp, lp);
         if (msg == WM_INPUT) return DefWindowProcW(hwnd, msg, wp, lp);
         if (IsInputMessage(msg) || msg == WM_CHAR || msg == WM_SETCURSOR) {
             if (msg == WM_SETCURSOR) return TRUE;

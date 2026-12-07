@@ -7,7 +7,7 @@ $imgui = (Get-ChildItem "$tp\imgui\imgui-*" -Directory | Select -First 1).FullNa
 $vk = (Get-ChildItem "$tp\vulkan-headers\Vulkan-Headers-*" -Directory | Select -First 1).FullName
 $out = Join-Path $PSScriptRoot '..\..\Mod Menu'
 New-Item -ItemType Directory -Force $out | Out-Null
-$src = @("$PSScriptRoot\layer.cpp", "$PSScriptRoot\menu.cpp", "$PSScriptRoot\gamedata.cpp", "$PSScriptRoot\input.cpp", "$PSScriptRoot\gamecall.cpp",
+$src = @("$PSScriptRoot\layer.cpp", "$PSScriptRoot\menu.cpp", "$PSScriptRoot\i18n.cpp", "$PSScriptRoot\gamedata.cpp", "$PSScriptRoot\input.cpp", "$PSScriptRoot\gamecall.cpp",
          "$imgui\imgui.cpp", "$imgui\imgui_draw.cpp", "$imgui\imgui_tables.cpp", "$imgui\imgui_widgets.cpp",
          "$imgui\backends\imgui_impl_vulkan.cpp", "$imgui\backends\imgui_impl_win32.cpp")
 # While the game runs, its copy of the DLL is locked: build next to it, and the launcher swaps it in at the next start.
@@ -47,5 +47,9 @@ $manifest = @'
 }
 '@
 [IO.File]::WriteAllText("$out\VK_LAYER_TOTK_mod_menu.json", $manifest, [Text.UTF8Encoding]::new($false))
+if (Test-Path "$PSScriptRoot\lang") {
+    New-Item -ItemType Directory -Force "$out\lang" | Out-Null
+    Copy-Item "$PSScriptRoot\lang\*.ini" "$out\lang\" -Force
+}
 if ($locked) { "built: $target (the game is using the current DLL; it's swapped in at the next 'Play with mod menu')" }
 else { "built: $target" }

@@ -19,8 +19,8 @@ static class GameData
         var path = FindFile();
         if (path == null)
         {
-            Missing = "The item data wasn't found. Run setup.bat in the game folder once (it reads the item names from " +
-                      "your copy of the game); until then item names show as IDs and nothing can be added.";
+            Missing = I18n.T("The item data wasn't found. Run setup.bat in the game folder once (it reads the item names from " +
+                      "your copy of the game); until then item names show as IDs and nothing can be added.");
             return;
         }
         try
@@ -35,7 +35,7 @@ static class GameData
         }
         catch (Exception ex)
         {
-            Missing = $"The item data ({path}) couldn't be read: {ex.Message}. Run setup.bat in the game folder again.";
+            Missing = I18n.Tf("The item data ({0}) couldn't be read: {1}. Run setup.bat in the game folder again.", path, ex.Message);
         }
     }
 

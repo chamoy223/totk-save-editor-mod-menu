@@ -7,9 +7,30 @@
 # Read-only on the game's files. Takes a few minutes.
 # zstd: tools\libzstd.dll (bundled in the release), else TOTK_ZSTD_DLL, else Git for Windows' copy.
 # astcenc: tools\astcenc\ (bundled in the release), else tools\third_party\astcenc\bin\.
-param([switch]$SkipMaps)
+param([switch]$SkipMaps, [string]$Lang = '')
 $ErrorActionPreference = 'Stop'
 $game = Split-Path $PSScriptRoot
+
+if (-not $Lang) { $Lang = $env:TOTK_GAME_LANG }
+if (-not $Lang) {
+    $settings = "$game\Mod Menu\settings.ini"
+    if (Test-Path $settings) {
+        $m = [regex]::Match((Get-Content $settings -Raw -Encoding UTF8), '(?m)^lang=([^\r\n]+)')
+        if ($m.Success) {
+            $uiLang = $m.Groups[1].Value.Trim()
+            foreach ($dir in "$game\Mod Menu\lang", "$PSScriptRoot\ModMenu\lang") {
+                $ini = Join-Path $dir "$uiLang.ini"
+                if (Test-Path $ini) {
+                    $gm = [regex]::Match((Get-Content $ini -Raw -Encoding UTF8), '(?m)^_game_lang=([^\r\n]+)')
+                    if ($gm.Success) { $Lang = $gm.Groups[1].Value.Trim(); break }
+                }
+            }
+        }
+    }
+}
+if (-not $Lang) { $Lang = 'USen' }
+$env:TOTK_GAME_LANG = $Lang
+Write-Host "Game text language: $Lang" -ForegroundColor Cyan
 if (-not (Test-Path "$game\romfs\romfs.bin") -or -not (Test-Path "$game\romfs\index.json")) {
     throw "romfs\romfs.bin and romfs\index.json weren't found in $game. Put this project's files in the game folder (the one with totk.exe)."
 }
@@ -19,7 +40,7 @@ if (Test-Path "$PSScriptRoot\libzstd.dll") { $env:TOTK_ZSTD_DLL = "$PSScriptRoot
 # Order matters: later steps read what earlier ones wrote.
 $steps = @(
     @{ script = 'dump.ps1';                    what = 'item names, pouch table, bonus table' },
-    @{ script = 'dump_text.ps1';               what = 'all English text' },
+    @{ script = 'dump_text.ps1';               what = "all game text ($Lang)" },
     @{ script = 'build_catalog.ps1';           what = 'addable items per pouch, gear durability' },
     @{ script = 'build_fuse_parts.ps1';        what = 'fusable parts' },
     @{ script = 'build_enemy_equipment.ps1';   what = "monsters' usual gear" },
